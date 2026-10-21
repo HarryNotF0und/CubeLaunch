@@ -2,10 +2,11 @@
 //! on-disk metadata cache that lets the UI show stale data while offline.
 
 use crate::error::{AppError, AppResult};
-use crate::settings::{DownloadSettings, ProxySettings};
+use crate::settings::ProxySettings;
 use serde::de::DeserializeOwned;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
+use std::sync::{Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime};
 
 pub const USER_AGENT: &str = concat!(
     "CubeLaunch/",
@@ -33,13 +34,112 @@ pub fn build_client(proxy: &ProxySettings) -> AppResult<reqwest::Client> {
         .map_err(|e| AppError::new("internal", "无法创建网络客户端").with_detail(e))
 }
 
-/// Candidate URLs for a file download, in order of preference. With a mirror
-/// configured the mirror comes first and the official URL is the fallback; the
-/// expected hash is always the official one, so a bad mirror cannot inject files.
-pub fn candidate_urls(url: &str, dl: &DownloadSettings) -> Vec<String> {
+// ---------------------------------------------------------------------------
+// Mirrors
+// ---------------------------------------------------------------------------
+
+/// `official` | `china`. `china` routes Mojang / loader metadata and files through
+/// BMCLAPI and Modrinth through MCIM, always keeping the official URL as fallback.
+static MIRROR_MODE: RwLock<String> = RwLock::new(String::new());
+/// Mirror hosts that recently failed, skipped until the instant stored.
+static MIRROR_DOWN: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+const MIRROR_COOLDOWN: Duration = Duration::from_secs(10 * 60);
+
+pub const BMCLAPI: &str = "https://bmclapi2.bangbang93.com";
+pub const MCIM: &str = "https://mod.mcimirror.top";
+
+/// Normalise stored values (`bmclapi` was the old name of the files-only mirror).
+pub fn normalize_mirror(mode: &str) -> &'static str {
+    match mode {
+        "china" | "bmclapi" => "china",
+        _ => "official",
+    }
+}
+
+pub fn set_mirror_mode(mode: &str) {
+    *MIRROR_MODE.write().unwrap_or_else(|e| e.into_inner()) = normalize_mirror(mode).to_string();
+    MIRROR_DOWN.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+pub fn mirror_mode() -> String {
+    let m = MIRROR_MODE.read().unwrap_or_else(|e| e.into_inner()).clone();
+    if m.is_empty() { "official".into() } else { m }
+}
+
+/// Mirror equivalent of an official URL in China mode.
+pub fn china_mirror(url: &str) -> Option<String> {
+    let bm = |p: &str| format!("{BMCLAPI}{p}");
+    let map: [(&str, String); 13] = [
+        ("https://piston-meta.mojang.com", bm("")),
+        ("https://launchermeta.mojang.com", bm("")),
+        ("https://piston-data.mojang.com", bm("")),
+        ("https://launcher.mojang.com", bm("")),
+        ("https://libraries.minecraft.net", bm("/maven")),
+        ("https://resources.download.minecraft.net", bm("/assets")),
+        ("https://meta.fabricmc.net", bm("/fabric-meta")),
+        ("https://maven.fabricmc.net", bm("/maven")),
+        ("https://maven.minecraftforge.net", bm("/maven")),
+        ("https://maven.neoforged.net/releases", bm("/maven")),
+        ("https://api.modrinth.com", format!("{MCIM}/modrinth")),
+        ("https://cdn.modrinth.com", MCIM.to_string()),
+        ("https://staging-api.modrinth.com", format!("{MCIM}/modrinth")),
+    ];
+    for (from, to) in map {
+        if let Some(rest) = url.strip_prefix(from)
+            && (rest.is_empty() || rest.starts_with('/') || rest.starts_with('?'))
+        {
+            return Some(format!("{to}{rest}"));
+        }
+    }
+    None
+}
+
+fn host_of(u: &str) -> String {
+    url::Url::parse(u)
+        .ok()
+        .and_then(|p| p.host_str().map(String::from))
+        .unwrap_or_default()
+}
+
+fn mirror_is_down(u: &str) -> bool {
+    let host = host_of(u);
+    let mut down = MIRROR_DOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    down.retain(|(_, until)| *until > now);
+    down.iter().any(|(h, _)| *h == host)
+}
+
+/// Whether a mirror URL is currently usable (its host is not cooling down).
+pub fn candidate_urls_contains_mirror(mirror_url: &str) -> bool {
+    !mirror_is_down(mirror_url)
+}
+
+pub fn is_mirror_url(u: &str) -> bool {
+    u.starts_with(BMCLAPI) || u.starts_with(MCIM)
+}
+
+/// Record a failure of a mirror URL so the host is skipped for a while.
+/// Official URLs are never marked.
+pub fn mark_mirror_failed(u: &str) {
+    let host = host_of(u);
+    if !is_mirror_url(u) || host.is_empty() {
+        return;
+    }
+    let mut down = MIRROR_DOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if !down.iter().any(|(h, _)| *h == host) {
+        tracing::warn!("mirror {host} failed, using official sources for 10 min");
+        down.push((host, Instant::now() + MIRROR_COOLDOWN));
+    }
+}
+
+/// Candidate URLs in order of preference: the mirror (when enabled and not in
+/// cooldown) then the official URL. File hashes always come from metadata, so a
+/// bad mirror cannot inject files that pass verification.
+pub fn candidate_urls(url: &str) -> Vec<String> {
     let mut v = Vec::with_capacity(2);
-    if dl.mirror == "bmclapi"
-        && let Some(m) = bmclapi(url)
+    if mirror_mode() == "china"
+        && let Some(m) = china_mirror(url)
+        && !mirror_is_down(&m)
     {
         v.push(m);
     }
@@ -47,29 +147,40 @@ pub fn candidate_urls(url: &str, dl: &DownloadSettings) -> Vec<String> {
     v
 }
 
-fn bmclapi(url: &str) -> Option<String> {
-    const BASE: &str = "https://bmclapi2.bangbang93.com";
-    let map: [(&str, String); 7] = [
-        ("https://piston-data.mojang.com", BASE.to_string()),
-        ("https://launcher.mojang.com", BASE.to_string()),
-        ("https://libraries.minecraft.net", format!("{BASE}/maven")),
-        (
-            "https://resources.download.minecraft.net",
-            format!("{BASE}/assets"),
-        ),
-        ("https://maven.minecraftforge.net", format!("{BASE}/maven")),
-        ("https://maven.fabricmc.net", format!("{BASE}/maven")),
-        (
-            "https://maven.neoforged.net/releases",
-            format!("{BASE}/maven"),
-        ),
-    ];
-    for (from, to) in map {
-        if let Some(rest) = url.strip_prefix(from) {
-            return Some(format!("{to}{rest}"));
+/// Send a request, trying the mirror first and falling back to the official URL
+/// on connection errors or non-success statuses from the mirror.
+pub async fn send(
+    client: &reqwest::Client,
+    method: reqwest::Method,
+    url: &str,
+    headers: &[(&str, &str)],
+    json: Option<&serde_json::Value>,
+) -> AppResult<reqwest::Response> {
+    let candidates = candidate_urls(url);
+    let n = candidates.len();
+    for (i, u) in candidates.into_iter().enumerate() {
+        let last = i + 1 == n;
+        let mut req = client.request(method.clone(), &u);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        if let Some(j) = json {
+            req = req.json(j);
+        }
+        match req.send().await {
+            Ok(r) if last || r.status().is_success() => return Ok(r),
+            Ok(r) => {
+                // a single missing file is not a broken mirror
+                tracing::debug!("mirror {u} returned {}", r.status());
+                if r.status().as_u16() != 404 {
+                    mark_mirror_failed(&u);
+                }
+            }
+            Err(e) if last => return Err(e.into()),
+            Err(_) => mark_mirror_failed(&u),
         }
     }
-    None
+    Err(AppError::new("network", "没有可用的下载地址").with_detail(url))
 }
 
 /// Fetch JSON with a disk cache. Fresh cache (< ttl) is returned without network.
@@ -119,7 +230,7 @@ pub async fn cached_json<T: DeserializeOwned>(
 }
 
 pub async fn fetch_bytes(client: &reqwest::Client, url: &str) -> AppResult<Vec<u8>> {
-    let resp = client.get(url).send().await?;
+    let resp = send(client, reqwest::Method::GET, url, &[], None).await?;
     let status = resp.status();
     if !status.is_success() {
         return Err(
@@ -154,17 +265,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mirror_keeps_official_fallback() {
-        let mut dl = DownloadSettings::default();
+    fn china_mirror_mapping_and_fallback() {
+        set_mirror_mode("official");
         let u = "https://libraries.minecraft.net/a/b/c.jar";
-        assert_eq!(candidate_urls(u, &dl), vec![u.to_string()]);
-        dl.mirror = "bmclapi".into();
-        let c = candidate_urls(u, &dl);
-        assert_eq!(c.len(), 2);
-        assert_eq!(c[0], "https://bmclapi2.bangbang93.com/maven/a/b/c.jar");
-        assert_eq!(c[1], u);
-        // unknown host: no mirror
-        assert_eq!(candidate_urls("https://cdn.modrinth.com/x", &dl).len(), 1);
+        assert_eq!(candidate_urls(u), vec![u.to_string()]);
+        set_mirror_mode("bmclapi"); // legacy value maps to china
+        assert_eq!(mirror_mode(), "china");
+        let c = candidate_urls(u);
+        assert_eq!(c, vec![format!("{BMCLAPI}/maven/a/b/c.jar"), u.to_string()]);
+        assert_eq!(
+            china_mirror("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json").unwrap(),
+            format!("{BMCLAPI}/mc/game/version_manifest_v2.json")
+        );
+        assert_eq!(
+            china_mirror("https://meta.fabricmc.net/v2/versions/game").unwrap(),
+            format!("{BMCLAPI}/fabric-meta/v2/versions/game")
+        );
+        assert_eq!(
+            china_mirror("https://api.modrinth.com/v2/project/sodium").unwrap(),
+            format!("{MCIM}/modrinth/v2/project/sodium")
+        );
+        assert_eq!(
+            china_mirror("https://cdn.modrinth.com/data/x/y.jar").unwrap(),
+            format!("{MCIM}/data/x/y.jar")
+        );
+        // never mirrored: auth, CurseForge, look-alike hosts
+        assert!(china_mirror("https://login.microsoftonline.com/x").is_none());
+        assert!(china_mirror("https://api.curseforge.com/v1/mods").is_none());
+        assert!(china_mirror("https://api.modrinth.com.evil.com/x").is_none());
+        // a failed mirror host is skipped (cooldown), official stays
+        mark_mirror_failed(&format!("{MCIM}/modrinth/v2/x"));
+        assert_eq!(
+            candidate_urls("https://api.modrinth.com/v2/x"),
+            vec!["https://api.modrinth.com/v2/x".to_string()]
+        );
+        assert_eq!(candidate_urls(u).len(), 2, "other mirror host unaffected");
+        mark_mirror_failed(u); // official URLs are never marked
+        assert_eq!(candidate_urls(u).len(), 2);
+        set_mirror_mode("official");
     }
 
     #[test]

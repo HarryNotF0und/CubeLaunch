@@ -65,3 +65,12 @@ winreg = "0.56.0"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+[features]
+# Developer CLI for end-to-end checks; not shipped in the installer.
+cli = []
+
+[[bin]]
+name = "cubelaunch-cli"
+path = "src/bin/cubelaunch-cli.rs"
+required-features = ["cli"]

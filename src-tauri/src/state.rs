@@ -39,6 +39,7 @@ impl AppState {
             .map_err(|e| AppError::new("io", "无法创建数据目录").with_detail(e))?;
         let db = Arc::new(Db::open(&paths.db_file())?);
         let s = settings::load(&db)?;
+        crate::net::set_mirror_mode(&s.download.mirror);
         let engine = Arc::new(Engine::new(s.download.clone(), &s.proxy)?);
         let jobs = JobManager::new(engine.clone(), db.clone());
         crate::instance::cleanup_staging(&paths);
@@ -64,6 +65,7 @@ impl AppState {
 
     pub fn save_settings(&self, s: GlobalSettings) -> AppResult<()> {
         settings::save(&self.db, &s)?;
+        crate::net::set_mirror_mode(&s.download.mirror);
         self.engine.reconfigure(s.download.clone(), &s.proxy)?;
         *self.settings.write().unwrap_or_else(|e| e.into_inner()) = s;
         Ok(())

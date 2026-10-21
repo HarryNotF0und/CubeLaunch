@@ -6,7 +6,7 @@
 - 加载器：Fabric、Forge、NeoForge（官方元数据查询版本 + 官方安装器流程），OptiFine（用户从官网下载后选择文件安装）。
 - 内容：Modrinth（搜索 / 详情 / 依赖解析 / 安装 / 更新 / 回退），CurseForge（需自备 API Key）。安装前检查模组 jar 内声明的依赖版本范围。
 - 整合包：.mrpack 导入导出、CurseForge 整合包导入、CubeLaunch 实例导入导出、从官方启动器 / Prism / MultiMC / HMCL 迁移。
-- 下载引擎：并发上限、断点续传、哈希校验后原子替换、暂停 / 继续 / 取消 / 重试、重启后可恢复、限速、代理、可选镜像（哈希仍来自官方）。
+- 下载引擎：并发上限、断点续传、哈希校验后原子替换、暂停 / 继续 / 取消 / 重试、重启后可恢复、限速、代理、中国大陆镜像（BMCLAPI + MCIM，失败自动回退官方源，文件按元数据哈希校验）。
 - Java：自动检测、按版本元数据与加载器规则选择、下载 Mojang 官方 Java 运行时；内存推荐与校验。
 - 账户：Microsoft 设备码登录（Xbox / XSTS / Minecraft 所有权检查，令牌存系统凭据管理器）与离线账户。
 - 实时日志、崩溃证据分析、脱敏诊断包导出、存档备份恢复、服务器收藏、截图查看、缓存统计与安全清理。
@@ -63,7 +63,7 @@ cd src-tauri && cargo test --lib -- --ignored
 `src-tauri/src/bin/cubelaunch-cli.rs` 直接调用与界面相同的核心代码，用于端到端验证（创建实例、安装、安装模组、打印启动参数、真实启动游戏）：
 
 ```bash
-cd src-tauri && cargo run --bin cubelaunch-cli -- list
+cd src-tauri && cargo run --features cli --bin cubelaunch-cli -- list
 ```
 
 ## 构建打包
@@ -72,7 +72,17 @@ cd src-tauri && cargo run --bin cubelaunch-cli -- list
 pnpm tauri build
 ```
 
-产物：`src-tauri/target/release/bundle/nsis/*.exe`（安装程序）与 `bundle/msi/*.msi`，以及绿色版可执行文件 `src-tauri/target/release/cubelaunch.exe`。在可执行文件旁放一个空的 `portable.txt` 即进入便携模式（数据存放在 `./data`）。
+产物：`src-tauri/target/release/bundle/nsis/CubeLaunch_<版本>_x64-setup.exe`，以及绿色版可执行文件 `src-tauri/target/release/cubelaunch.exe`。在可执行文件旁放一个空的 `portable.txt` 即进入便携模式（数据存放在 `./data`）。
+
+### Windows 安装包
+
+- 按当前用户安装（默认 `%LOCALAPPDATA%\Programs\CubeLaunch`），**不需要管理员权限**，没有 UAC 弹窗。
+- 内置 WebView2 引导程序：系统缺少 WebView2 时自动安装（需联网）。
+- 创建开始菜单快捷方式，安装完成后可直接启动。
+- 支持静默安装：`CubeLaunch_<版本>_x64-setup.exe /S`（可加 `/D=安装目录`，必须放在最后）。
+- 卸载不会删除游戏数据（`%APPDATA%\CubeLaunch` 中的实例、存档等）。
+
+推送到 `main` 或推送 `v*` 标签时，GitHub Actions（`.github/workflows/build-windows.yml`）会在 GitHub 服务器上自动构建安装包：普通推送作为构建产物（Artifacts）上传，标签会附加到草稿 Release。
 
 安装包**未签名**；自动更新架构未启用（需要配置更新源与签名密钥）。
 
@@ -100,7 +110,7 @@ pnpm tauri build
 ## 常见问题
 
 - **正版登录提示“未配置应用 ID”/“应用未获批准”**：见上方外部配置；这是 Microsoft / Mojang 的要求，启动器不内置他人的应用 ID。
-- **下载很慢**：可在设置中启用 BMCLAPI 镜像（第三方），或配置代理；文件哈希始终按官方校验。
+- **下载很慢 / 无法连接**：设置 → 下载与网络 → 下载源选择“中国大陆镜像”。游戏版本信息与文件、Fabric / Forge / NeoForge、Java 运行时经 BMCLAPI，Modrinth 经 MCIM；两者为社区维护的第三方镜像，失败时自动改用官方源，并暂停使用该镜像 10 分钟。Microsoft 登录与 CurseForge 始终直连官方。
 - **提示需要 Java 8 / 17 / 21 / 25**：启动器会按版本自动选择；没有合适的 Java 时，“修复”会自动下载 Mojang 官方运行时。
 - **安装模组提示“没有兼容版本”**：该项目没有声明支持该实例的游戏版本 / 加载器，启动器不会自动装入不兼容的版本。
 - **OptiFine 为什么不能自动下载**：OptiFine 只在官网分发（带广告的下载页，无公开 API），需手动下载后在实例概览中选择文件。

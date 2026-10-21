@@ -160,11 +160,6 @@ pub fn forge_installer_url(mc: &str, loader: &str) -> String {
 
 // ---------------------------------------------------------------- NeoForge
 
-#[derive(Deserialize)]
-struct NeoVersions {
-    versions: Vec<String>,
-}
-
 /// Map a NeoForge version to its Minecraft version.
 /// `21.1.264` → `1.21.1`, `20.4.0-beta` → `1.20.4`, `21.0.1` → `1.21`,
 /// `26.1.2.122` → `26.1.2`, `26.3.0.95` → `26.3`. April-fools builds → None.
@@ -195,22 +190,27 @@ pub fn neoforge_mc_version(v: &str) -> Option<String> {
     })
 }
 
+/// Versions from the NeoForged Maven `maven-metadata.xml` (oldest first). The
+/// standard Maven file is used because mirrors serve it as well.
+async fn neoforge_maven_versions(client: &reqwest::Client, cache: &Path, artifact: &str) -> AppResult<Vec<String>> {
+    let xml = cached_text(
+        client,
+        cache,
+        &format!("neoforge-maven-{artifact}"),
+        &format!("{NEOFORGE_MAVEN}/net/neoforged/{artifact}/maven-metadata.xml"),
+    )
+    .await?;
+    Ok(parse_maven_versions(&xml))
+}
+
 pub async fn neoforge_versions(
     client: &reqwest::Client,
     cache: &Path,
     mc: &str,
 ) -> AppResult<Vec<LoaderVersion>> {
     if mc == "1.20.1" {
-        let list: NeoVersions = net::cached_json(
-            client,
-            cache,
-            "neoforge-legacy-forge",
-            "https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/forge",
-            TTL,
-        )
-        .await?;
-        let mut out: Vec<LoaderVersion> = list
-            .versions
+        let versions = neoforge_maven_versions(client, cache, "forge").await?;
+        let mut out: Vec<LoaderVersion> = versions
             .into_iter()
             .filter(|v| v.starts_with("1.20.1-"))
             .map(|v| LoaderVersion {
@@ -226,16 +226,8 @@ pub async fn neoforge_versions(
         }
         return Ok(out);
     }
-    let list: NeoVersions = net::cached_json(
-        client,
-        cache,
-        "neoforge-versions",
-        "https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge",
-        TTL,
-    )
-    .await?;
-    let mut out: Vec<LoaderVersion> = list
-        .versions
+    let versions = neoforge_maven_versions(client, cache, "neoforge").await?;
+    let mut out: Vec<LoaderVersion> = versions
         .into_iter()
         .filter(|v| neoforge_mc_version(v).as_deref() == Some(mc))
         .map(|v| {

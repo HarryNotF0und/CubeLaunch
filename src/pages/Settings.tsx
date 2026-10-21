@@ -113,10 +113,17 @@ export function SettingsPage() {
         <Row label="同时下载的文件数"><input className="input" style={{ width: 80 }} inputMode="numeric" value={s.download.concurrency} onChange={(e) => setS({ ...s, download: { ...s.download, concurrency: Math.max(1, Math.min(64, Number(e.target.value.replace(/\D/g, "")) || 1)) } })} /></Row>
         <Row label="限速" hint="0 表示不限速"><div className="row"><input className="input" style={{ width: 100 }} inputMode="numeric" value={s.download.speedLimitKbps} onChange={(e) => setS({ ...s, download: { ...s.download, speedLimitKbps: Number(e.target.value.replace(/\D/g, "")) || 0 } })} /><span className="small muted">KB/s</span></div></Row>
         <Row label="失败重试次数"><input className="input" style={{ width: 80 }} inputMode="numeric" value={s.download.retries} onChange={(e) => setS({ ...s, download: { ...s.download, retries: Math.min(10, Number(e.target.value.replace(/\D/g, "")) || 0) } })} /></Row>
-        <Row label="下载源" hint="镜像只用于下载文件；版本信息和文件哈希始终来自官方，镜像失败时自动回退官方源。">
+        <Row
+          label="下载源"
+          hint={
+            s.download.mirror === "china"
+              ? "游戏版本信息与文件、Fabric / Forge / NeoForge、Java 运行时经 BMCLAPI（bmclapi2.bangbang93.com），Modrinth 经 MCIM（mod.mcimirror.top）。两者均为社区维护的第三方镜像；镜像失败时自动改用官方源并暂停使用该镜像 10 分钟。文件仍按版本信息中的哈希校验。Microsoft 登录与 CurseForge 始终直连官方。"
+              : "直接连接 Mojang、Fabric、Forge、NeoForge 与 Modrinth 官方服务器。中国大陆网络建议选择镜像。"
+          }
+        >
           <select className="select" value={s.download.mirror} onChange={(e) => setS({ ...s, download: { ...s.download, mirror: e.target.value } })}>
             <option value="official">官方源</option>
-            <option value="bmclapi">BMCLAPI 镜像（第三方，bmclapi2.bangbang93.com）</option>
+            <option value="china">中国大陆镜像（BMCLAPI + MCIM）</option>
           </select>
         </Row>
         <Row label="代理">

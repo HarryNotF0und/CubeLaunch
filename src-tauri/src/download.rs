@@ -46,9 +46,11 @@ pub struct FileSpec {
 }
 
 impl FileSpec {
+    /// A file from `url`; with a mirror enabled the mirror URL is tried first.
     pub fn new(url: impl Into<String>, dest: impl Into<PathBuf>) -> Self {
+        let url = url.into();
         Self {
-            urls: vec![url.into()],
+            urls: net::candidate_urls(&url),
             dest: dest.into(),
             size: None,
             hash: None,
@@ -311,6 +313,13 @@ impl Engine {
         // When size is unknown we add bytes to the total as they arrive.
         let mut counted: u64 = 0;
         for url in &f.urls {
+            let mirror = net::is_mirror_url(url);
+            // a mirror that failed for another file is skipped; the official URL follows
+            if mirror && !net::candidate_urls_contains_mirror(url) {
+                continue;
+            }
+            // mirrors get one retry before falling back to the official source
+            let max_retries = if mirror { retries.min(1) } else { retries };
             let mut attempt = 0u32;
             loop {
                 ctl.wait_unpaused().await?;
@@ -335,7 +344,10 @@ impl Engine {
                     Err(Attempt::Retry(e)) => {
                         last_err = e;
                         attempt += 1;
-                        if attempt > retries {
+                        if attempt > max_retries {
+                            if mirror {
+                                net::mark_mirror_failed(url);
+                            }
                             break;
                         }
                         let backoff = Duration::from_millis(500u64 * 2u64.pow(attempt.min(5)))

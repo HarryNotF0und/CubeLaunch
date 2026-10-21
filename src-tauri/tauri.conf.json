@@ -32,9 +32,11 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
+    "targets": [
+      "nsis"
+    ],
     "publisher": "CubeLaunch",
-    "shortDescription": "Minecraft Java Edition launcher",
+    "shortDescription": "CubeLaunch - Minecraft Java 版启动器",
     "category": "Game",
     "icon": [
       "icons/32x32.png",
@@ -44,13 +46,19 @@
       "icons/icon.ico"
     ],
     "windows": {
-      "nsis": {
-        "languages": ["SimpChinese", "English"],
-        "displayLanguageSelector": false
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
       },
-      "wix": {
-        "language": ["zh-CN", "en-US"]
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "SimpChinese"
+        ],
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico",
+        "startMenuFolder": "CubeLaunch"
       }
-    }
+    },
+    "copyright": "Copyright (c) 2026 HarryNotFound. MIT License."
   }
 }

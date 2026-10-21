@@ -398,8 +398,16 @@ async fn import_mrpack_files(
             continue;
         }
         let dest = safe_join(game, &f.path).ctx("非法路径")?;
+        let mut urls: Vec<String> = Vec::new();
+        for d in &f.downloads {
+            for u in crate::net::candidate_urls(d) {
+                if !urls.contains(&u) {
+                    urls.push(u);
+                }
+            }
+        }
         let mut spec = FileSpec {
-            urls: f.downloads.clone(),
+            urls,
             dest,
             size: Some(f.file_size),
             hash: None,

@@ -97,9 +97,7 @@ export default function App() {
     <div className="app">
       <nav className="sidebar" aria-label="主导航">
         <div className="brand">
-          <div className="brand-mark">
-            <Boxes size={14} />
-          </div>
+          <img className="brand-mark" src="/logo.svg" alt="" />
           <span>CubeLaunch</span>
         </div>
         {nav.map((n) => (

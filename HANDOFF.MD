@@ -1,6 +1,6 @@
 # CubeLaunch 交接文档（HANDOFF.MD）
 
-> 最后更新：2026-10-21（首轮开发结束时）。新的 agent 只读本文件即可接手。
+> 最后更新：2026-10-22（新 Logo、Windows 安装包、中国大陆镜像）。新的 agent 只读本文件即可接手。
 > 所有“实测”结论都来自本机真实运行（Windows 11 Pro 10.0.26200，i7-14650HX，32 GB 内存，JDK 21.0.6 Temurin，网络约 0.8–1 MB/s）。
 
 ## 1. 产品目标与范围
@@ -24,7 +24,7 @@ Minecraft Java 版启动器：启动快、资源占用低、实例隔离可靠�
 - **Forge/NeoForge 安装**：不运行官方安装器 GUI，而是读取 `install_profile.json`，下载库、提取安装器内 `maven/`，执行客户端 processors 并校验输出 SHA-1——与官方安装器同样的步骤。
 - **依赖兼容性双重校验**：Modrinth 依赖元数据没有版本范围，因此安装任务在文件进入实例前读取 jar 内的 `fabric.mod.json` / `mods.toml` / `neoforge.mods.toml`，检查 `depends`/`breaks` 版本谓词；不满足时自动尝试依赖的较旧版本（最多 10 个），仍不满足则取消安装。这是实测发现的问题（Iris 1.8.8 要求 Sodium 0.6.x）后加入的。
 - **游戏日志**：使用 Mojang 的 log4j 配置（同时修复旧版 Log4Shell），解析 XML 事件；强制 `-Dstdout.encoding=UTF-8`（及 `sun.stdout.encoding`），并按字节读取、有损解码，防止中文 Windows 下 GBK 输出导致读取中断（实测 NeoForge 出现过）。
-- **镜像**：BMCLAPI 仅用于文件下载，元数据与哈希始终来自官方，镜像失败自动回退官方。
+- **镜像**：设置中的下载源为 `official` 或 `china`（旧值 `bmclapi` 读取时自动转换为 `china`）。`china` 模式下，元数据与文件都优先走镜像：Mojang（piston-meta / launchermeta / piston-data / libraries / resources）、Fabric meta 与各加载器 Maven 走 BMCLAPI，Modrinth API 与 CDN 走 MCIM；每个请求都以官方 URL 作为后备。镜像主机出现连接错误、5xx、429 或重试耗尽时进入 10 分钟冷却（单个文件 404 不算）。映射表与冷却逻辑在 `net.rs`（`china_mirror`、`candidate_urls`、`send`），`FileSpec::new` 自动带上候选地址。信任模型：镜像模式下元数据也来自镜像，文件仍按元数据中的哈希校验。Microsoft 认证与 CurseForge 从不经过镜像。NeoForge 版本列表改为读取标准 `maven-metadata.xml`（镜像也提供）。
 - **OptiFine**：不自动下载（官网无 API、广告分发），用户选择本地文件。
 - **Microsoft 登录**：设备码流程，公共客户端，无密钥；应用 ID 由用户在设置中填写。
 
@@ -62,6 +62,8 @@ src-tauri/src/             后端
   optifine.rs, backups.rs, archive.rs（安全解压）, redact.rs（脱敏）, net.rs（HTTP/代理/镜像/元数据缓存）
   bin/cubelaunch-cli.rs    开发者 CLI（真实端到端验证用）
 scripts/ui-drive.mjs       开发用：通过 WebView2 远程调试口驱动真实窗口并截图
+app-icon.svg               Logo 源文件（绿色圆角方块 + 白色方块图标）；`pnpm tauri icon app-icon.svg` 重新生成 src-tauri/icons/*，public/logo.svg 为界面侧边栏使用的同一文件
+.github/workflows/build-windows.yml   GitHub Actions：构建并上传 Windows 安装包
 ```
 
 ## 4. 功能状态
@@ -82,7 +84,9 @@ scripts/ui-drive.mjs       开发用：通过 WebView2 远程调试口驱动真�
 - Mojang 官方 Java 运行时下载：`jre-legacy`（Java 8u51，192 个文件，约 150 MB）逐文件 SHA-1 校验后安装，并被检测为“启动器管理”的 Java。
 - Modrinth 整合包：Fabulously Optimized 6.5.0（1.21.1 Fabric）从 Modrinth 版本直接安装为新实例：48 个模组全部按哈希识别，覆盖文件解压正确；启动到主界面（游戏日志“Game took 31.3 seconds to start”；日志中 Controlify 的 mixin 报错来自整合包本身，非致命）。
 - .mrpack 导出：从上述实例导出，50 个文件以下载链接引用，再次检查（inspect）格式正确。
-- release 构建：`pnpm tauri build` 生成 NSIS 与 MSI；release 可执行文件实测启动（见第 9 节性能数据）。
+- release 构建：`pnpm tauri build` 生成 NSIS 安装包（按用户安装、内置 WebView2 引导程序、支持 `/S` 静默安装；已移除 MSI）；release 可执行文件实测启动（见第 9 节性能数据）。
+- Windows 安装包实测（本机）：`/S /D=<目录>` 静默安装 2.4 秒完成，退出码 0，无管理员提示；写入当前用户的“应用和功能”卸载项与开始菜单文件夹；安装后的 cubelaunch.exe 可启动；`uninstall.exe /S` 卸载干净，`%APPDATA%\CubeLaunch` 用户数据保留。开发者 CLI 已通过 `cli` feature 排除在安装包外。未在干净虚拟机（无 WebView2）上验证 WebView2 自动安装。
+- 中国大陆镜像：在 China 模式下实际经 BMCLAPI 获取 NeoForge 1.21.1（259 个版本）与 Fabric 1.21.1（255 个版本）的版本列表，且没有触发回退。为节省用户流量，没有经镜像做大文件下载测试。测试时 MCIM（Modrinth 镜像）对本机返回 503，因此 Modrinth 经镜像的路径只验证了“失败后自动回退官方源”的逻辑（单元测试），没有验证成功经镜像下载。
 
 ### 已实现未实测
 - Microsoft 正版登录全流程（缺少已获 Mojang 批准的 Azure 应用 ID）；令牌刷新；所有权检查。
@@ -91,7 +95,7 @@ scripts/ui-drive.mjs       开发用：通过 WebView2 远程调试口驱动真�
 - 旧版 Forge 安装器格式（`versionInfo`，≤1.12.2 早期构建）与旧版 natives 解压（1.12.2 及更早）：单元测试覆盖，未实际启动。
 - 从官方启动器/Prism/MultiMC/HMCL 扫描导入（本机只有官方启动器的空目录）。
 - 存档备份/恢复、截图、服务器收藏与“启动时加入”：单元测试或界面层面验证，未在游戏内验证。
-- 镜像源 BMCLAPI、手动代理、限速：代码与单元测试，未在真实网络下对比验证。
+- 经镜像的大文件下载（游戏本体、资源文件、模组 jar）、MCIM 成功路径、手动代理、限速：代码与单元测试，未在真实网络下验证（用户流量有限）。
 - macOS / Linux：未构建、未运行。
 
 ### 部分实现
@@ -115,8 +119,8 @@ pnpm install                      # 安装前端依赖
 pnpm tauri dev                    # 开发运行（建议 CUBELAUNCH_HOME=./.dev-data）
 pnpm check                        # tsc + eslint + vitest
 cd src-tauri && cargo test --lib  # Rust 单元/集成测试（需网络或凭据的测试用 -- --ignored 运行）
-pnpm tauri build                  # 打包 NSIS + MSI
-cd src-tauri && cargo run --bin cubelaunch-cli -- <list|create|repair|offline|args|launch|mod|content|set-memory|java|java-dl|pack-mr|export-mr>
+pnpm tauri build                  # 打包 NSIS 安装包（GitHub Actions 也会自动构建）
+cd src-tauri && cargo run --features cli --bin cubelaunch-cli -- <list|create|repair|offline|args|launch|mod|content|set-memory|java|java-dl|pack-mr|export-mr|mirror|loaders>
 ```
 
 真实 UI 驱动（开发用）：设置 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9223` 启动 `pnpm tauri dev`，再用 `node scripts/ui-drive.mjs steps.json`（步骤：eval / shot / wait / size / dark）。
@@ -145,7 +149,7 @@ cd src-tauri && cargo run --bin cubelaunch-cli -- <list|create|repair|offline|ar
 ## 9. 已运行的验证与结果
 - `cargo test --lib`：97 通过，0 失败，2 忽略（需真实网络 / 系统凭据存储）。覆盖：实例路径隔离与同版本多实例、复制/删除影响范围、版本元数据解析与规则（含 versionRange、default-user-jvm）、继承合并、启动参数（中文/空格路径、内存、旧版参数、快速加入服务器）、Java 选择与内存校验、加载器版本映射、依赖解析（固定版本、可选依赖、循环、冲突、无兼容版本、仅服务端）、jar 内版本谓词（Fabric 与 Maven 范围）、下载（校验、哈希不匹配、断点续传、服务器不支持续传、重试与回退、取消、暂停/继续、缓存复用）、任务（去重、失败重试、重启恢复）、安全解压、存档备份恢复、整合包校验、内容启用/禁用/卸载/回退、数据库迁移、设置持久化、脱敏、离线 UUID。
 - `pnpm check`：tsc、eslint（0 错误 0 警告）、vitest（4 个）通过。
-- 性能（release 构建，本机，数据目录含 5 个实例）：窗口出现 93 ms（首次 450 ms）；首页渲染出真实数据 ≤ 0.77 s（含轮询误差）；空闲时 cubelaunch.exe 私有内存约 19 MB（工作集约 48 MB），WebView2 共 7 个进程私有内存约 195 MB；cubelaunch.exe 14.6 MB；NSIS 安装包 8.9 MB，MSI 12.1 MB。
+- 性能（release 构建，本机，数据目录含 5 个实例）：窗口出现 93 ms（首次 450 ms）；首页渲染出真实数据 ≤ 0.77 s（含轮询误差）；空闲时 cubelaunch.exe 私有内存约 19 MB（工作集约 48 MB），WebView2 共 7 个进程私有内存约 195 MB；cubelaunch.exe 14.6 MB；NSIS 安装包见第 12 节最新大小。
 - 真实端到端：见第 4 节“已实现且实测”。
 - 截图检查（通过 WebView2 远程调试驱动真实窗口）：主页、实例库、实例详情（概览/模组/光影/Java 与内存/完整性检查）、发现（真实 Modrinth 搜索与详情）、下载任务、账户、设置、新建实例对话框；深色与浅色主题；900×600 最小窗口。截图在 `.dev-data/shots/`（不提交）。界面检查中发现并修复：页签栏多余滚动条、搜索框被挤压、下载记录前导“·”、光影运行环境误判（slug/ID 不一致）。
 - 未覆盖：见第 4 节“已实现未实测”。
@@ -156,7 +160,7 @@ cd src-tauri && cargo run --bin cubelaunch-cli -- <list|create|repair|offline|ar
 - 用 CLI 安装内容时可传入 slug；解析器现会统一转为项目 ID。若旧数据里 `content.project_id` 是 slug，光影运行环境检测会失效（开发数据已修正）。
 - 游戏中途被外部（任务管理器）结束时退出码非 0，会显示崩溃对话框；启动器内“停止”已区分为非崩溃（`launch/mod.rs`）。
 - clippy 仍有 9 条风格建议（sort_by_key、复杂类型等），不影响功能。
-- 安装包（NSIS/MSI）已生成但**未在本机执行安装流程验证**，且未签名；已验证的是 release 可执行文件本身。
+- NSIS 安装包（6.8 MB）未签名，Windows SmartScreen 可能提示“未知发布者”。GitHub Actions 工作流已添加但尚未在 GitHub 上运行过。
 - 界面尚无全局键盘快捷键说明页（已支持 Ctrl+1…6 切换页面、焦点样式、ARIA 角色）。
 
 ## 11. 平台与外部限制
@@ -179,7 +183,7 @@ cd src-tauri && cargo run --bin cubelaunch-cli -- <list|create|repair|offline|ar
 
 最值得立即做的事：
 1. 拿到已批准的 Azure 应用 ID，实测 Microsoft 登录与正版启动（`auth.rs`）。
-2. 在干净的 Windows 虚拟机上验证 NSIS/MSI 安装、卸载与升级（数据目录保留）。
+2. 在干净的 Windows 虚拟机上验证 NSIS 安装（含 `/S` 静默安装）、卸载与升级（数据目录保留），并确认 GitHub Actions 构建通过。
 3. 加入 tauri-plugin-updater 与签名流程，并为安装包签名。
 4. 用 1.12.2 Forge / 1.7.10 实测旧版安装与 natives 路径。
 5. 补全英文翻译，并为 Discover/安装计划写组件测试。

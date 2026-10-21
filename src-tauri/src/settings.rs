@@ -48,8 +48,8 @@ pub struct DownloadSettings {
     /// KiB/s, 0 = unlimited.
     pub speed_limit_kbps: u32,
     pub retries: u32,
-    /// `official` or `bmclapi`. Mirrors are only used for file downloads; metadata
-    /// and hashes always come from the official source.
+    /// `official` or `china` (BMCLAPI + MCIM for metadata and files, official
+    /// sources as fallback; files are still verified against metadata hashes).
     pub mirror: String,
 }
 
@@ -189,13 +189,16 @@ pub fn effective(g: &GlobalSettings, i: &InstanceSettings) -> Effective {
 const KEY: &str = "global";
 
 pub fn load(db: &Db) -> AppResult<GlobalSettings> {
-    match db.get_setting(KEY)? {
-        Some(s) => Ok(serde_json::from_str(&s).unwrap_or_else(|e| {
+    let mut s = match db.get_setting(KEY)? {
+        Some(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
             tracing::warn!("settings unreadable, using defaults: {e}");
             GlobalSettings::default()
-        })),
-        None => Ok(GlobalSettings::default()),
-    }
+        }),
+        None => GlobalSettings::default(),
+    };
+    // `bmclapi` (files-only mirror in 0.1.0) became the full `china` mirror mode
+    s.download.mirror = crate::net::normalize_mirror(&s.download.mirror).to_string();
+    Ok(s)
 }
 
 pub fn save(db: &Db, s: &GlobalSettings) -> AppResult<()> {
@@ -210,6 +213,9 @@ pub fn validate(s: &GlobalSettings) -> AppResult<()> {
     }
     if s.download.retries > 10 {
         return Err(AppError::invalid("重试次数不能超过 10"));
+    }
+    if !["official", "china"].contains(&s.download.mirror.as_str()) {
+        return Err(AppError::invalid("下载源只能是官方源或中国大陆镜像"));
     }
     if s.proxy.mode == "manual" {
         let u = url::Url::parse(&s.proxy.url)

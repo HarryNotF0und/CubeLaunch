@@ -212,14 +212,6 @@ pub fn plan_version_files(
     Ok(files)
 }
 
-fn apply_mirror(files: &mut [FileSpec], dl: &crate::settings::DownloadSettings) {
-    for f in files {
-        if f.urls.len() == 1 {
-            f.urls = net::candidate_urls(&f.urls[0], dl);
-        }
-    }
-}
-
 /// Download the asset index, then plan objects.
 pub async fn plan_assets(
     ctx: &JobCtx,
@@ -358,7 +350,6 @@ async fn install_inner(
     verify: bool,
 ) -> AppResult<String> {
     let paths = &state.paths;
-    let dl = state.settings().download;
     ctx.phase("获取版本信息");
     let vanilla = ensure_vanilla_json(ctx, state, &inst.mc_version).await?;
 
@@ -437,7 +428,6 @@ async fn install_inner(
     }
     let (assets, index) = plan_assets(ctx, paths, &merged, verify).await?;
     files.extend(assets);
-    apply_mirror(&mut files, &dl);
     ctx.phase("下载游戏文件");
     ctx.download(files).await?;
 

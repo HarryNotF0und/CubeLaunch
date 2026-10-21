@@ -157,7 +157,7 @@ impl Modrinth {
     }
 
     async fn get(&self, url: &str) -> AppResult<Value> {
-        let r = self.client.get(url).send().await?;
+        let r = crate::net::send(&self.client, reqwest::Method::GET, url, &[], None).await?;
         let st = r.status();
         if st.as_u16() == 404 {
             return Err(AppError::not_found("Modrinth 上找不到该项目或版本"));
@@ -185,12 +185,14 @@ impl Modrinth {
         if sha1s.is_empty() {
             return Ok(Default::default());
         }
-        let r = self
-            .client
-            .post(format!("{API}/version_files"))
-            .json(&serde_json::json!({"hashes": sha1s, "algorithm": "sha1"}))
-            .send()
-            .await?
+        let r = crate::net::send(
+            &self.client,
+            reqwest::Method::POST,
+            &format!("{API}/version_files"),
+            &[],
+            Some(&serde_json::json!({"hashes": sha1s, "algorithm": "sha1"})),
+        )
+        .await?
             .error_for_status()
             .map_err(|e| AppError::new("network", "Modrinth 文件识别失败").with_detail(e))?;
         let v: std::collections::HashMap<String, Value> = r.json().await?;
@@ -213,12 +215,14 @@ impl Modrinth {
         if !loaders.is_empty() {
             body["loaders"] = serde_json::json!(loaders);
         }
-        let r = self
-            .client
-            .post(format!("{API}/version_files/update"))
-            .json(&body)
-            .send()
-            .await?
+        let r = crate::net::send(
+            &self.client,
+            reqwest::Method::POST,
+            &format!("{API}/version_files/update"),
+            &[],
+            Some(&body),
+        )
+        .await?
             .error_for_status()
             .map_err(|e| AppError::new("network", "Modrinth 更新检查失败").with_detail(e))?;
         let v: std::collections::HashMap<String, Value> = r.json().await?;
