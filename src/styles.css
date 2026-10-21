@@ -188,7 +188,7 @@ code, .mono { font-family: var(--mono); font-size: 12px; }
 .input:focus, .select:focus, .textarea:focus { border-color: var(--focus); box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 25%, transparent); }
 .input.invalid { border-color: var(--danger); }
 .select { appearance: none; padding-right: 28px; background-image: linear-gradient(45deg, transparent 50%, var(--text-3) 50%), linear-gradient(135deg, var(--text-3) 50%, transparent 50%); background-position: calc(100% - 15px) 14px, calc(100% - 10px) 14px; background-size: 5px 5px; background-repeat: no-repeat; }
-.search { position: relative; display: flex; align-items: center; }
+.search { position: relative; display: flex; align-items: center; min-width: 200px; flex: 1 1 220px; }
 .search svg { position: absolute; left: 9px; color: var(--text-3); pointer-events: none; }
 .search .input { padding-left: 30px; width: 100%; }
 .check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
@@ -234,7 +234,7 @@ code, .mono { font-family: var(--mono); font-size: 12px; }
 .kbd { font-family: var(--mono); font-size: 11px; padding: 1px 5px; border: 1px solid var(--border-strong); border-radius: 4px; }
 
 /* ---------- tabs ---------- */
-.tabs-list { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin-bottom: var(--sp4); overflow-x: auto; }
+.tabs-list { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin-bottom: var(--sp4); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .tab { border: 0; background: transparent; padding: 8px var(--sp3); color: var(--text-2); cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
 .tab:hover { color: var(--text); }
 .tab[data-state="active"] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }

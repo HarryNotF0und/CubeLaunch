@@ -26,7 +26,12 @@ struct ExportManifest {
     content: Vec<Installed>,
 }
 
-pub fn export_instance(state: &AppState, inst: &Instance, dest: &Path, o: &CopyOptions) -> AppResult<()> {
+pub fn export_instance(
+    state: &AppState,
+    inst: &Instance,
+    dest: &Path,
+    o: &CopyOptions,
+) -> AppResult<()> {
     use std::io::Write;
     let game = state.paths.game_dir(&inst.dir_name);
     let content = local::records(&state.db, &inst.id, None)?;
@@ -37,27 +42,38 @@ pub fn export_instance(state: &AppState, inst: &Instance, dest: &Path, o: &CopyO
         loader: inst.loader.clone(),
         loader_version: inst.loader_version.clone(),
         group: inst.group.clone(),
-        settings: crate::settings::InstanceSettings { java_path: None, ..inst.settings.clone() },
+        settings: crate::settings::InstanceSettings {
+            java_path: None,
+            ..inst.settings.clone()
+        },
         content,
     };
     let tmp = crate::download::part_path(dest);
     let mut w = zip::ZipWriter::new(std::fs::File::create(&tmp)?);
     w.start_file(MANIFEST, zip::write::SimpleFileOptions::default())?;
     w.write_all(&serde_json::to_vec_pretty(&m)?)?;
-    archive::add_dir(&mut w, &game, "minecraft", &|rel| !instance::is_excluded(rel, o))?;
+    archive::add_dir(&mut w, &game, "minecraft", &|rel| {
+        !instance::is_excluded(rel, o)
+    })?;
     w.finish()?;
     std::fs::rename(&tmp, dest)?;
     Ok(())
 }
 
-pub fn import_instance_zip(state: &AppState, zip: &Path, name: Option<String>) -> AppResult<Instance> {
+pub fn import_instance_zip(
+    state: &AppState,
+    zip: &Path,
+    name: Option<String>,
+) -> AppResult<Instance> {
     let b = archive::read_entry(zip, MANIFEST)?.ctx("不是 CubeLaunch 导出的实例文件")?;
     let m: ExportManifest = serde_json::from_slice(&b)?;
     let inst = instance::create(
         &state.db,
         &state.paths,
         &NewInstance {
-            name: name.filter(|n| !n.trim().is_empty()).unwrap_or(m.name.clone()),
+            name: name
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or(m.name.clone()),
             mc_version: m.mc_version.clone(),
             loader: m.loader.clone(),
             loader_version: m.loader_version.clone(),
@@ -70,13 +86,20 @@ pub fn import_instance_zip(state: &AppState, zip: &Path, name: Option<String>) -
         let _ = instance::delete(&state.db, &state.paths, &inst.id);
         return Err(e);
     }
-    instance::update(&state.db, &inst.id, &instance::InstancePatch { settings: Some(m.settings), ..Default::default() })?;
+    instance::update(
+        &state.db,
+        &inst.id,
+        &instance::InstancePatch {
+            settings: Some(m.settings),
+            ..Default::default()
+        },
+    )?;
     for mut c in m.content {
         c.instance_id = inst.id.clone();
         c.installed_at = now();
         let _ = local::insert(&state.db, &c);
     }
-    Ok(instance::get(&state.db, &inst.id)?)
+    instance::get(&state.db, &inst.id)
 }
 
 // ---------------------------------------------------------------------------
@@ -105,12 +128,15 @@ fn count(p: &Path) -> usize {
 }
 
 /// Parse loader info from a launcher version id / json.
-pub fn parse_version_id(id: &str, json: Option<&serde_json::Value>) -> (Option<String>, String, Option<String>) {
+pub fn parse_version_id(
+    id: &str,
+    json: Option<&serde_json::Value>,
+) -> (Option<String>, String, Option<String>) {
     // fabric-loader-0.16.10-1.21.1
-    if let Some(rest) = id.strip_prefix("fabric-loader-") {
-        if let Some((lv, mc)) = rest.split_once('-') {
-            return (Some(mc.into()), "fabric".into(), Some(lv.into()));
-        }
+    if let Some(rest) = id.strip_prefix("fabric-loader-")
+        && let Some((lv, mc)) = rest.split_once('-')
+    {
+        return (Some(mc.into()), "fabric".into(), Some(lv.into()));
     }
     // 1.21.1-forge-52.1.20 / 1.20.1-forge-47.2.0
     if let Some((mc, lv)) = id.split_once("-forge-") {
@@ -118,18 +144,44 @@ pub fn parse_version_id(id: &str, json: Option<&serde_json::Value>) -> (Option<S
     }
     // neoforge-21.1.264
     if let Some(lv) = id.strip_prefix("neoforge-") {
-        return (crate::meta::loaders::neoforge_mc_version(lv), "neoforge".into(), Some(lv.into()));
+        return (
+            crate::meta::loaders::neoforge_mc_version(lv),
+            "neoforge".into(),
+            Some(lv.into()),
+        );
     }
     // HMCL custom names: inspect libraries
     if let Some(j) = json {
-        let mc = j.get("inheritsFrom").and_then(|x| x.as_str()).map(String::from).or_else(|| j.get("clientVersion").and_then(|x| x.as_str()).map(String::from));
-        let libs: Vec<String> = j.get("libraries").and_then(|l| l.as_array()).map(|a| a.iter().filter_map(|l| l.get("name").and_then(|n| n.as_str()).map(String::from)).collect()).unwrap_or_default();
+        let mc = j
+            .get("inheritsFrom")
+            .and_then(|x| x.as_str())
+            .map(String::from)
+            .or_else(|| {
+                j.get("clientVersion")
+                    .and_then(|x| x.as_str())
+                    .map(String::from)
+            });
+        let libs: Vec<String> = j
+            .get("libraries")
+            .and_then(|l| l.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|l| l.get("name").and_then(|n| n.as_str()).map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
         for l in &libs {
             if let Some(v) = l.strip_prefix("net.fabricmc:fabric-loader:") {
                 return (mc, "fabric".into(), Some(v.into()));
             }
             if let Some(v) = l.strip_prefix("net.neoforged:neoforge:") {
-                return (mc.or_else(|| crate::meta::loaders::neoforge_mc_version(v.split(':').next().unwrap_or(v))), "neoforge".into(), Some(v.split(':').next().unwrap_or(v).into()));
+                return (
+                    mc.or_else(|| {
+                        crate::meta::loaders::neoforge_mc_version(v.split(':').next().unwrap_or(v))
+                    }),
+                    "neoforge".into(),
+                    Some(v.split(':').next().unwrap_or(v).into()),
+                );
             }
             if let Some(v) = l.strip_prefix("net.minecraftforge:forge:") {
                 let full = v.split(':').next().unwrap_or(v);
@@ -173,15 +225,39 @@ pub fn scan_launchers(extra: Option<&Path>) -> Vec<Candidate> {
         }
     }
     for (root, kind) in prism_roots {
-        let Ok(rd) = std::fs::read_dir(&root) else { continue };
+        let Ok(rd) = std::fs::read_dir(&root) else {
+            continue;
+        };
         for e in rd.filter_map(|e| e.ok()) {
             let dir = e.path();
-            let Ok(cfg) = std::fs::read_to_string(dir.join("instance.cfg")) else { continue };
-            let name = cfg.lines().find_map(|l| l.strip_prefix("name=")).unwrap_or("").to_string();
-            let game = [".minecraft", "minecraft"].iter().map(|s| dir.join(s)).find(|p| p.is_dir()).unwrap_or(dir.join(".minecraft"));
-            let pack: serde_json::Value = std::fs::read(dir.join("mmc-pack.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-            let comps = pack.get("components").and_then(|c| c.as_array()).cloned().unwrap_or_default();
-            let ver = |uid: &str| comps.iter().find(|c| c.get("uid").and_then(|u| u.as_str()) == Some(uid)).and_then(|c| c.get("version").and_then(|v| v.as_str()).map(String::from));
+            let Ok(cfg) = std::fs::read_to_string(dir.join("instance.cfg")) else {
+                continue;
+            };
+            let name = cfg
+                .lines()
+                .find_map(|l| l.strip_prefix("name="))
+                .unwrap_or("")
+                .to_string();
+            let game = [".minecraft", "minecraft"]
+                .iter()
+                .map(|s| dir.join(s))
+                .find(|p| p.is_dir())
+                .unwrap_or(dir.join(".minecraft"));
+            let pack: serde_json::Value = std::fs::read(dir.join("mmc-pack.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            let comps = pack
+                .get("components")
+                .and_then(|c| c.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let ver = |uid: &str| {
+                comps
+                    .iter()
+                    .find(|c| c.get("uid").and_then(|u| u.as_str()) == Some(uid))
+                    .and_then(|c| c.get("version").and_then(|v| v.as_str()).map(String::from))
+            };
             let mc = ver("net.minecraft");
             let (loader, lv) = if let Some(v) = ver("net.fabricmc.fabric-loader") {
                 ("fabric", Some(v))
@@ -196,13 +272,21 @@ pub fn scan_launchers(extra: Option<&Path>) -> Vec<Candidate> {
             };
             out.push(Candidate {
                 launcher: kind.into(),
-                name: if name.is_empty() { e.file_name().to_string_lossy().into() } else { name },
+                name: if name.is_empty() {
+                    e.file_name().to_string_lossy().into()
+                } else {
+                    name
+                },
                 mods: count(&game.join("mods")),
                 saves: count(&game.join("saves")),
                 size_bytes: 0,
                 game_dir: game.to_string_lossy().into(),
                 mc_version: mc,
-                problem: if loader == "quilt" { Some("Quilt 实例暂不支持".into()) } else { None },
+                problem: if loader == "quilt" {
+                    Some("Quilt 实例暂不支持".into())
+                } else {
+                    None
+                },
                 loader: loader.into(),
                 loader_version: lv,
             });
@@ -217,7 +301,9 @@ fn scan_dot_minecraft(mc: &Path, launcher: &str, out: &mut Vec<Candidate>) {
         for e in rd.filter_map(|e| e.ok()) {
             let dir = e.path();
             let id = e.file_name().to_string_lossy().to_string();
-            let json: Option<serde_json::Value> = std::fs::read(dir.join(format!("{id}.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok());
+            let json: Option<serde_json::Value> = std::fs::read(dir.join(format!("{id}.json")))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok());
             if json.is_none() {
                 continue;
             }
@@ -227,7 +313,11 @@ fn scan_dot_minecraft(mc: &Path, launcher: &str, out: &mut Vec<Candidate>) {
             }
             let (mcv, loader, lv) = parse_version_id(&id, json.as_ref());
             out.push(Candidate {
-                launcher: if launcher == "official" { "hmcl".into() } else { launcher.into() },
+                launcher: if launcher == "official" {
+                    "hmcl".into()
+                } else {
+                    launcher.into()
+                },
                 name: id.clone(),
                 game_dir: dir.to_string_lossy().into(),
                 mc_version: mcv,
@@ -242,15 +332,26 @@ fn scan_dot_minecraft(mc: &Path, launcher: &str, out: &mut Vec<Candidate>) {
     }
     // Shared .minecraft (official launcher default profile)
     if mc.join("saves").is_dir() || mc.join("mods").is_dir() {
-        let profiles: serde_json::Value = std::fs::read(mc.join("launcher_profiles.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let profiles: serde_json::Value = std::fs::read(mc.join("launcher_profiles.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
         let last = profiles
             .get("profiles")
             .and_then(|p| p.as_object())
-            .and_then(|o| o.values().filter(|p| p.get("gameDir").is_none()).filter_map(|p| p.get("lastVersionId").and_then(|v| v.as_str())).find(|v| !v.starts_with("latest-")))
+            .and_then(|o| {
+                o.values()
+                    .filter(|p| p.get("gameDir").is_none())
+                    .filter_map(|p| p.get("lastVersionId").and_then(|v| v.as_str()))
+                    .find(|v| !v.starts_with("latest-"))
+            })
             .map(String::from);
         let (mcv, loader, lv) = match &last {
             Some(id) => {
-                let json: Option<serde_json::Value> = std::fs::read(mc.join("versions").join(id).join(format!("{id}.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok());
+                let json: Option<serde_json::Value> =
+                    std::fs::read(mc.join("versions").join(id).join(format!("{id}.json")))
+                        .ok()
+                        .and_then(|b| serde_json::from_slice(&b).ok());
                 parse_version_id(id, json.as_ref())
             }
             None => (None, "vanilla".into(), None),
@@ -259,7 +360,11 @@ fn scan_dot_minecraft(mc: &Path, launcher: &str, out: &mut Vec<Candidate>) {
             launcher: launcher.into(),
             name: ".minecraft".into(),
             game_dir: mc.to_string_lossy().into(),
-            problem: if mcv.is_none() { Some("无法确定 Minecraft 版本，请导入后手动选择".into()) } else { None },
+            problem: if mcv.is_none() {
+                Some("无法确定 Minecraft 版本，请导入后手动选择".into())
+            } else {
+                None
+            },
             mc_version: mcv,
             loader,
             loader_version: lv,
@@ -273,7 +378,19 @@ fn scan_dot_minecraft(mc: &Path, launcher: &str, out: &mut Vec<Candidate>) {
 /// Files/folders copied from another launcher's game dir (never launcher internals).
 fn import_filter(rel: &str, o: &CopyOptions) -> bool {
     let top = rel.split('/').next().unwrap_or("");
-    const SKIP: &[&str] = &["versions", "libraries", "assets", "runtime", "webcache2", "launcher_accounts.json", "launcher_profiles.json", "launcher_log.txt", "natives", "bin", "cache"];
+    const SKIP: &[&str] = &[
+        "versions",
+        "libraries",
+        "assets",
+        "runtime",
+        "webcache2",
+        "launcher_accounts.json",
+        "launcher_profiles.json",
+        "launcher_log.txt",
+        "natives",
+        "bin",
+        "cache",
+    ];
     if SKIP.contains(&top) || top.starts_with("launcher_") {
         return false;
     }
@@ -283,7 +400,10 @@ fn import_filter(rel: &str, o: &CopyOptions) -> bool {
 pub fn import_candidate(state: &AppState, c: &Candidate, o: &CopyOptions) -> AppResult<Instance> {
     let mc = c.mc_version.clone().ctx("该实例缺少 Minecraft 版本信息")?;
     if c.loader == "quilt" {
-        return Err(AppError::new("unsupported_loader", "Quilt 实例暂不支持导入"));
+        return Err(AppError::new(
+            "unsupported_loader",
+            "Quilt 实例暂不支持导入",
+        ));
     }
     let src = PathBuf::from(&c.game_dir);
     if !src.is_dir() {
@@ -293,9 +413,17 @@ pub fn import_candidate(state: &AppState, c: &Candidate, o: &CopyOptions) -> App
         &state.db,
         &state.paths,
         &NewInstance {
-            name: if o.name.trim().is_empty() { c.name.clone() } else { o.name.clone() },
+            name: if o.name.trim().is_empty() {
+                c.name.clone()
+            } else {
+                o.name.clone()
+            },
             mc_version: mc,
-            loader: if c.loader_version.is_some() { c.loader.clone() } else { "vanilla".into() },
+            loader: if c.loader_version.is_some() {
+                c.loader.clone()
+            } else {
+                "vanilla".into()
+            },
             loader_version: c.loader_version.clone(),
             group: Some("已导入".into()),
             icon: None,
@@ -315,17 +443,46 @@ mod tests {
 
     #[test]
     fn parses_launcher_version_ids() {
-        assert_eq!(parse_version_id("fabric-loader-0.16.10-1.21.1", None), (Some("1.21.1".into()), "fabric".into(), Some("0.16.10".into())));
-        assert_eq!(parse_version_id("1.20.1-forge-47.2.0", None), (Some("1.20.1".into()), "forge".into(), Some("47.2.0".into())));
-        assert_eq!(parse_version_id("neoforge-21.1.264", None), (Some("1.21.1".into()), "neoforge".into(), Some("21.1.264".into())));
+        assert_eq!(
+            parse_version_id("fabric-loader-0.16.10-1.21.1", None),
+            (
+                Some("1.21.1".into()),
+                "fabric".into(),
+                Some("0.16.10".into())
+            )
+        );
+        assert_eq!(
+            parse_version_id("1.20.1-forge-47.2.0", None),
+            (Some("1.20.1".into()), "forge".into(), Some("47.2.0".into()))
+        );
+        assert_eq!(
+            parse_version_id("neoforge-21.1.264", None),
+            (
+                Some("1.21.1".into()),
+                "neoforge".into(),
+                Some("21.1.264".into())
+            )
+        );
         assert_eq!(parse_version_id("1.21.1", None).1, "vanilla");
         let j: serde_json::Value = serde_json::from_str(r#"{"inheritsFrom":"1.21.1","libraries":[{"name":"net.fabricmc:fabric-loader:0.17.2"}]}"#).unwrap();
-        assert_eq!(parse_version_id("我的整合包", Some(&j)), (Some("1.21.1".into()), "fabric".into(), Some("0.17.2".into())));
+        assert_eq!(
+            parse_version_id("我的整合包", Some(&j)),
+            (
+                Some("1.21.1".into()),
+                "fabric".into(),
+                Some("0.17.2".into())
+            )
+        );
     }
 
     #[test]
     fn import_filter_skips_launcher_internals() {
-        let o = CopyOptions { name: String::new(), include_saves: true, include_screenshots: false, include_logs: false };
+        let o = CopyOptions {
+            name: String::new(),
+            include_saves: true,
+            include_screenshots: false,
+            include_logs: false,
+        };
         assert!(import_filter("mods/a.jar", &o));
         assert!(import_filter("saves/w/level.dat", &o));
         assert!(import_filter("options.txt", &o));
@@ -338,13 +495,36 @@ mod tests {
     fn export_import_roundtrip() {
         let d = tempfile::tempdir().unwrap();
         let st = AppState::init(crate::paths::Paths::new(d.path().join("root"))).unwrap();
-        let inst = instance::create(&st.db, &st.paths, &NewInstance { name: "E".into(), mc_version: "1.21.1".into(), loader: "vanilla".into(), loader_version: None, group: None, icon: None }).unwrap();
+        let inst = instance::create(
+            &st.db,
+            &st.paths,
+            &NewInstance {
+                name: "E".into(),
+                mc_version: "1.21.1".into(),
+                loader: "vanilla".into(),
+                loader_version: None,
+                group: None,
+                icon: None,
+            },
+        )
+        .unwrap();
         let g = st.paths.game_dir(&inst.dir_name);
         std::fs::write(g.join("options.txt"), b"fov:90").unwrap();
         std::fs::create_dir_all(g.join("saves/W")).unwrap();
         std::fs::write(g.join("saves/W/level.dat"), b"l").unwrap();
         let out = d.path().join("e.zip");
-        export_instance(&st, &inst, &out, &CopyOptions { name: String::new(), include_saves: false, include_screenshots: false, include_logs: false }).unwrap();
+        export_instance(
+            &st,
+            &inst,
+            &out,
+            &CopyOptions {
+                name: String::new(),
+                include_saves: false,
+                include_screenshots: false,
+                include_logs: false,
+            },
+        )
+        .unwrap();
         let imp = import_instance_zip(&st, &out, Some("导入的".into())).unwrap();
         let g2 = st.paths.game_dir(&imp.dir_name);
         assert_eq!(std::fs::read(g2.join("options.txt")).unwrap(), b"fov:90");

@@ -18,7 +18,11 @@ pub type AppResult<T> = Result<T, AppError>;
 
 impl AppError {
     pub fn new(code: &str, message: impl Into<String>) -> Self {
-        Self { code: code.into(), message: message.into(), detail: None }
+        Self {
+            code: code.into(),
+            message: message.into(),
+            detail: None,
+        }
     }
     pub fn with_detail(mut self, detail: impl fmt::Display) -> Self {
         self.detail = Some(crate::redact::redact(&detail.to_string()));
@@ -68,7 +72,11 @@ impl From<reqwest::Error> for AppError {
         } else if e.is_connect() {
             "无法连接到服务器，请检查网络或代理设置"
         } else if let Some(s) = e.status() {
-            if s.as_u16() == 404 { "服务器上找不到请求的资源" } else { "服务器返回了错误" }
+            if s.as_u16() == 404 {
+                "服务器上找不到请求的资源"
+            } else {
+                "服务器返回了错误"
+            }
         } else {
             "网络请求失败"
         };

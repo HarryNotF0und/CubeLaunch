@@ -70,7 +70,11 @@ pub struct Arguments {
     pub game: Vec<Argument>,
     #[serde(default)]
     pub jvm: Vec<Argument>,
-    #[serde(default, rename = "default-user-jvm", skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        rename = "default-user-jvm",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub default_user_jvm: Vec<Argument>,
 }
 
@@ -109,7 +113,11 @@ pub struct OsRule {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arch: Option<String>,
-    #[serde(default, rename = "versionRange", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "versionRange",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub version_range: Option<VersionRange>,
 }
 
@@ -248,7 +256,12 @@ impl Env {
             _ => "linux",
         }
         .to_string();
-        Self { os, os_version: os_version(), arch: std::env::consts::ARCH.to_string(), features: HashMap::new() }
+        Self {
+            os,
+            os_version: os_version(),
+            arch: std::env::consts::ARCH.to_string(),
+            features: HashMap::new(),
+        }
     }
 
     pub fn is_64bit(&self) -> bool {
@@ -280,7 +293,11 @@ fn os_version() -> String {
             // Windows reports the build number only (e.g. "26200"); prefix the NT version.
             if cfg!(windows) && !k.contains('.') {
                 let major = sysinfo::System::os_version().unwrap_or_default();
-                let major = if major.starts_with("11") || major.starts_with("10") { "10.0" } else { "6.1" };
+                let major = if major.starts_with("11") || major.starts_with("10") {
+                    "10.0"
+                } else {
+                    "6.1"
+                };
                 format!("{major}.{k}")
             } else {
                 k
@@ -291,10 +308,19 @@ fn os_version() -> String {
 
 /// Compare dotted numeric versions. Non-numeric parts compare as 0.
 pub fn cmp_dotted(a: &str, b: &str) -> std::cmp::Ordering {
-    let pa: Vec<u64> = a.split(['.', '-', '_']).map(|x| x.parse().unwrap_or(0)).collect();
-    let pb: Vec<u64> = b.split(['.', '-', '_']).map(|x| x.parse().unwrap_or(0)).collect();
+    let pa: Vec<u64> = a
+        .split(['.', '-', '_'])
+        .map(|x| x.parse().unwrap_or(0))
+        .collect();
+    let pb: Vec<u64> = b
+        .split(['.', '-', '_'])
+        .map(|x| x.parse().unwrap_or(0))
+        .collect();
     for i in 0..pa.len().max(pb.len()) {
-        let (x, y) = (pa.get(i).copied().unwrap_or(0), pb.get(i).copied().unwrap_or(0));
+        let (x, y) = (
+            pa.get(i).copied().unwrap_or(0),
+            pb.get(i).copied().unwrap_or(0),
+        );
         if x != y {
             return x.cmp(&y);
         }
@@ -303,10 +329,10 @@ pub fn cmp_dotted(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 fn os_rule_matches(r: &OsRule, env: &Env) -> bool {
-    if let Some(n) = &r.name {
-        if n != &env.os {
-            return false;
-        }
+    if let Some(n) = &r.name
+        && n != &env.os
+    {
+        return false;
     }
     if let Some(a) = &r.arch {
         let ok = match a.as_str() {
@@ -330,15 +356,15 @@ fn os_rule_matches(r: &OsRule, env: &Env) -> bool {
         }
     }
     if let Some(range) = &r.version_range {
-        if let Some(min) = &range.min {
-            if cmp_dotted(&env.os_version, min) == std::cmp::Ordering::Less {
-                return false;
-            }
+        if let Some(min) = &range.min
+            && cmp_dotted(&env.os_version, min) == std::cmp::Ordering::Less
+        {
+            return false;
         }
-        if let Some(max) = &range.max {
-            if cmp_dotted(&env.os_version, max) != std::cmp::Ordering::Less {
-                return false;
-            }
+        if let Some(max) = &range.max
+            && cmp_dotted(&env.os_version, max) != std::cmp::Ordering::Less
+        {
+            return false;
         }
     }
     true
@@ -422,7 +448,11 @@ impl Coord {
     }
 
     pub fn path(&self) -> String {
-        let cls = self.classifier.as_ref().map(|c| format!("-{c}")).unwrap_or_default();
+        let cls = self
+            .classifier
+            .as_ref()
+            .map(|c| format!("-{c}"))
+            .unwrap_or_default();
         format!(
             "{}/{}/{}/{}-{}{}.{}",
             self.group.replace('.', "/"),
@@ -437,7 +467,12 @@ impl Coord {
 
     /// Identity used to de-duplicate libraries across inherited versions.
     pub fn key(&self) -> String {
-        format!("{}:{}:{}", self.group, self.artifact, self.classifier.as_deref().unwrap_or(""))
+        format!(
+            "{}:{}:{}",
+            self.group,
+            self.artifact,
+            self.classifier.as_deref().unwrap_or("")
+        )
     }
 }
 
@@ -469,16 +504,26 @@ pub fn resolve_library(lib: &Library, env: &Env) -> Vec<ResolvedLib> {
     if let Some(natives) = &lib.natives {
         if let Some(cls) = natives.get(&env.os) {
             let cls = cls.replace("${arch}", env.arch_bits());
-            let art = lib.downloads.as_ref().and_then(|d| d.classifiers.as_ref()).and_then(|c| c.get(&cls));
+            let art = lib
+                .downloads
+                .as_ref()
+                .and_then(|d| d.classifiers.as_ref())
+                .and_then(|c| c.get(&cls));
             let coord = Coord::parse(&lib.name).map(|mut c| {
                 c.classifier = Some(cls.clone());
                 c
             });
             if let Some(coord) = coord {
-                let path = art.and_then(|a| a.path.clone()).unwrap_or_else(|| coord.path());
+                let path = art
+                    .and_then(|a| a.path.clone())
+                    .unwrap_or_else(|| coord.path());
                 let url = match art {
                     Some(a) => a.url.clone(),
-                    None => format!("{}{}", lib.url.clone().unwrap_or_else(|| LIBRARIES_URL.into()), coord.path()),
+                    None => format!(
+                        "{}{}",
+                        lib.url.clone().unwrap_or_else(|| LIBRARIES_URL.into()),
+                        coord.path()
+                    ),
                 };
                 out.push(ResolvedLib {
                     name: format!("{}:{}", lib.name, cls),
@@ -487,17 +532,29 @@ pub fn resolve_library(lib: &Library, env: &Env) -> Vec<ResolvedLib> {
                     sha1: art.and_then(|a| a.sha1.clone()),
                     size: art.and_then(|a| a.size),
                     is_native: true,
-                    extract_exclude: lib.extract.as_ref().map(|e| e.exclude.clone()).unwrap_or_default(),
+                    extract_exclude: lib
+                        .extract
+                        .as_ref()
+                        .map(|e| e.exclude.clone())
+                        .unwrap_or_default(),
                 });
             }
         }
         // Libraries with natives may also carry a main artifact (e.g. lwjgl-platform has none).
-        if lib.downloads.as_ref().and_then(|d| d.artifact.as_ref()).is_none() {
+        if lib
+            .downloads
+            .as_ref()
+            .and_then(|d| d.artifact.as_ref())
+            .is_none()
+        {
             return out;
         }
     }
     let art = lib.downloads.as_ref().and_then(|d| d.artifact.as_ref());
-    let Some(path) = art.and_then(|a| a.path.clone()).or_else(|| maven_path(&lib.name)) else {
+    let Some(path) = art
+        .and_then(|a| a.path.clone())
+        .or_else(|| maven_path(&lib.name))
+    else {
         return out;
     };
     let url = match art {
@@ -514,7 +571,9 @@ pub fn resolve_library(lib: &Library, env: &Env) -> Vec<ResolvedLib> {
         name: lib.name.clone(),
         path,
         url,
-        sha1: art.and_then(|a| a.sha1.clone()).or_else(|| lib.sha1.clone()),
+        sha1: art
+            .and_then(|a| a.sha1.clone())
+            .or_else(|| lib.sha1.clone()),
         size: art.and_then(|a| a.size).or(lib.size),
         is_native: false,
         extract_exclude: vec![],
@@ -528,9 +587,15 @@ pub fn merge(child: &VersionJson, parent: &VersionJson) -> VersionJson {
     let mut seen = std::collections::HashSet::new();
     let mut libraries = Vec::new();
     for l in child.libraries.iter().chain(parent.libraries.iter()) {
-        let key = Coord::parse(&l.name).map(|c| c.key()).unwrap_or_else(|| l.name.clone());
+        let key = Coord::parse(&l.name)
+            .map(|c| c.key())
+            .unwrap_or_else(|| l.name.clone());
         // natives entries of the same artifact are distinct from the main artifact
-        let key = if l.natives.is_some() { format!("{key}#natives") } else { key };
+        let key = if l.natives.is_some() {
+            format!("{key}#natives")
+        } else {
+            key
+        };
         if seen.insert(key) {
             libraries.push(l.clone());
         }
@@ -543,7 +608,11 @@ pub fn merge(child: &VersionJson, parent: &VersionJson) -> VersionJson {
             Some(Arguments {
                 game: p.game.into_iter().chain(c.game).collect(),
                 jvm: p.jvm.into_iter().chain(c.jvm).collect(),
-                default_user_jvm: if c.default_user_jvm.is_empty() { p.default_user_jvm } else { c.default_user_jvm },
+                default_user_jvm: if c.default_user_jvm.is_empty() {
+                    p.default_user_jvm
+                } else {
+                    c.default_user_jvm
+                },
             })
         }
     };
@@ -551,19 +620,34 @@ pub fn merge(child: &VersionJson, parent: &VersionJson) -> VersionJson {
         id: child.id.clone(),
         inherits_from: None,
         kind: child.kind.clone().or_else(|| parent.kind.clone()),
-        main_class: child.main_class.clone().or_else(|| parent.main_class.clone()),
-        minecraft_arguments: child.minecraft_arguments.clone().or_else(|| parent.minecraft_arguments.clone()),
+        main_class: child
+            .main_class
+            .clone()
+            .or_else(|| parent.main_class.clone()),
+        minecraft_arguments: child
+            .minecraft_arguments
+            .clone()
+            .or_else(|| parent.minecraft_arguments.clone()),
         arguments,
         libraries,
-        asset_index: child.asset_index.clone().or_else(|| parent.asset_index.clone()),
+        asset_index: child
+            .asset_index
+            .clone()
+            .or_else(|| parent.asset_index.clone()),
         assets: child.assets.clone().or_else(|| parent.assets.clone()),
         downloads: child.downloads.clone().or_else(|| parent.downloads.clone()),
-        java_version: child.java_version.clone().or_else(|| parent.java_version.clone()),
+        java_version: child
+            .java_version
+            .clone()
+            .or_else(|| parent.java_version.clone()),
         logging: match &child.logging {
             Some(l) if l.client.is_some() => Some(l.clone()),
             _ => parent.logging.clone(),
         },
-        release_time: parent.release_time.clone().or_else(|| child.release_time.clone()),
+        release_time: parent
+            .release_time
+            .clone()
+            .or_else(|| child.release_time.clone()),
     }
 }
 
@@ -598,12 +682,20 @@ mod tests {
     use super::*;
 
     fn env(os: &str, arch: &str, ver: &str) -> Env {
-        Env { os: os.into(), os_version: ver.into(), arch: arch.into(), features: HashMap::new() }
+        Env {
+            os: os.into(),
+            os_version: ver.into(),
+            arch: arch.into(),
+            features: HashMap::new(),
+        }
     }
 
     #[test]
     fn maven_coordinates() {
-        assert_eq!(maven_path("org.ow2.asm:asm:9.7").unwrap(), "org/ow2/asm/asm/9.7/asm-9.7.jar");
+        assert_eq!(
+            maven_path("org.ow2.asm:asm:9.7").unwrap(),
+            "org/ow2/asm/asm/9.7/asm-9.7.jar"
+        );
         assert_eq!(
             maven_path("org.lwjgl:lwjgl:3.4.3:natives-windows").unwrap(),
             "org/lwjgl/lwjgl/3.4.3/lwjgl-3.4.3-natives-windows.jar"
@@ -625,10 +717,14 @@ mod tests {
         .unwrap();
         assert!(rules_allow(Some(&r), &win));
         assert!(!rules_allow(Some(&r), &old));
-        let r: Vec<Rule> = serde_json::from_str(r#"[{"action":"allow"},{"action":"disallow","os":{"name":"osx"}}]"#).unwrap();
+        let r: Vec<Rule> = serde_json::from_str(
+            r#"[{"action":"allow"},{"action":"disallow","os":{"name":"osx"}}]"#,
+        )
+        .unwrap();
         assert!(rules_allow(Some(&r), &win));
         assert!(!rules_allow(Some(&r), &env("osx", "aarch64", "24.0")));
-        let r: Vec<Rule> = serde_json::from_str(r#"[{"action":"allow","os":{"arch":"x86"}}]"#).unwrap();
+        let r: Vec<Rule> =
+            serde_json::from_str(r#"[{"action":"allow","os":{"arch":"x86"}}]"#).unwrap();
         assert!(!rules_allow(Some(&r), &win));
         assert!(rules_allow(Some(&r), &env("windows", "x86", "10.0")));
         assert!(rules_allow(None, &win));
@@ -643,7 +739,10 @@ mod tests {
         .unwrap();
         assert_eq!(flatten_args(&args, &e), vec!["--a"]);
         e.features.insert("has_custom_resolution".into(), true);
-        assert_eq!(flatten_args(&args, &e), vec!["--a", "--width", "${resolution_width}"]);
+        assert_eq!(
+            flatten_args(&args, &e),
+            vec!["--a", "--width", "${resolution_width}"]
+        );
     }
 
     #[test]
@@ -664,10 +763,15 @@ mod tests {
 
     #[test]
     fn fabric_style_library_uses_maven_base() {
-        let lib: Library =
-            serde_json::from_str(r#"{"name":"net.fabricmc:fabric-loader:0.16.0","url":"https://maven.fabricmc.net/"}"#).unwrap();
+        let lib: Library = serde_json::from_str(
+            r#"{"name":"net.fabricmc:fabric-loader:0.16.0","url":"https://maven.fabricmc.net/"}"#,
+        )
+        .unwrap();
         let r = resolve_library(&lib, &env("windows", "x86_64", "10.0"));
-        assert_eq!(r[0].url, "https://maven.fabricmc.net/net/fabricmc/fabric-loader/0.16.0/fabric-loader-0.16.0.jar");
+        assert_eq!(
+            r[0].url,
+            "https://maven.fabricmc.net/net/fabricmc/fabric-loader/0.16.0/fabric-loader-0.16.0.jar"
+        );
         assert!(!r[0].is_native);
     }
 
@@ -689,7 +793,10 @@ mod tests {
         .unwrap();
         let m = merge(&child, &parent);
         assert_eq!(m.id, "fabric-loader-0.16-1.21.1");
-        assert_eq!(m.main_class.as_deref(), Some("net.fabricmc.loader.impl.launch.knot.KnotClient"));
+        assert_eq!(
+            m.main_class.as_deref(),
+            Some("net.fabricmc.loader.impl.launch.knot.KnotClient")
+        );
         assert_eq!(m.libraries.len(), 2, "child asm overrides parent asm");
         assert_eq!(m.libraries[0].name, "org.ow2.asm:asm:9.7");
         assert_eq!(m.java_version.unwrap().major_version, 21);
@@ -716,7 +823,10 @@ mod tests {
         )
         .unwrap();
         let a = v.arguments.unwrap();
-        assert_eq!(flatten_args(&a.default_user_jvm, &env("windows", "x86_64", "10.0.26200")), vec!["-Xms2G", "-Xmx4G", "-XX:+UseZGC"]);
+        assert_eq!(
+            flatten_args(&a.default_user_jvm, &env("windows", "x86_64", "10.0.26200")),
+            vec!["-Xms2G", "-Xmx4G", "-XX:+UseZGC"]
+        );
         assert!(v.logging.unwrap().client.is_none());
     }
 }

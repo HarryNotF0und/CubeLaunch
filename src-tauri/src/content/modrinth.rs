@@ -10,16 +10,29 @@ pub struct Modrinth {
 }
 
 fn s(v: &Value, k: &str) -> String {
-    v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string()
+    v.get(k)
+        .and_then(|x| x.as_str())
+        .unwrap_or_default()
+        .to_string()
 }
 fn so(v: &Value, k: &str) -> Option<String> {
-    v.get(k).and_then(|x| x.as_str()).map(String::from).filter(|s| !s.is_empty())
+    v.get(k)
+        .and_then(|x| x.as_str())
+        .map(String::from)
+        .filter(|s| !s.is_empty())
 }
 fn u(v: &Value, k: &str) -> u64 {
     v.get(k).and_then(|x| x.as_u64()).unwrap_or(0)
 }
 fn arr(v: &Value, k: &str) -> Vec<String> {
-    v.get(k).and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+    v.get(k)
+        .and_then(|x| x.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn enc(s: &str) -> String {
@@ -85,9 +98,17 @@ fn kind_of(project_type: &str) -> String {
 
 pub fn parse_project(p: &Value) -> Project {
     let mut links = Vec::new();
-    for (k, label) in [("source_url", "源代码"), ("issues_url", "问题反馈"), ("wiki_url", "Wiki"), ("discord_url", "Discord")] {
+    for (k, label) in [
+        ("source_url", "源代码"),
+        ("issues_url", "问题反馈"),
+        ("wiki_url", "Wiki"),
+        ("discord_url", "Discord"),
+    ] {
         if let Some(url) = so(p, k) {
-            links.push(Link { label: label.into(), url });
+            links.push(Link {
+                label: label.into(),
+                url,
+            });
         }
     }
     let slug = s(p, "slug");
@@ -110,7 +131,15 @@ pub fn parse_project(p: &Value) -> Project {
         server_side: s(p, "server_side"),
         license: p.get("license").and_then(|l| so(l, "id")),
         updated: s(p, "updated"),
-        page_url: format!("https://modrinth.com/{}/{}", if kind == "shader" { "shader" } else { kind.as_str() }, slug),
+        page_url: format!(
+            "https://modrinth.com/{}/{}",
+            if kind == "shader" {
+                "shader"
+            } else {
+                kind.as_str()
+            },
+            slug
+        ),
         slug,
         kind,
         links,
@@ -134,16 +163,25 @@ impl Modrinth {
             return Err(AppError::not_found("Modrinth 上找不到该项目或版本"));
         }
         if st.as_u16() == 429 {
-            return Err(AppError::new("rate_limited", "Modrinth 请求过于频繁，请稍后再试"));
+            return Err(AppError::new(
+                "rate_limited",
+                "Modrinth 请求过于频繁，请稍后再试",
+            ));
         }
         if !st.is_success() {
-            return Err(AppError::new("network", format!("Modrinth 返回 HTTP {}", st.as_u16())));
+            return Err(AppError::new(
+                "network",
+                format!("Modrinth 返回 HTTP {}", st.as_u16()),
+            ));
         }
         Ok(r.json().await?)
     }
 
     /// Identify files by SHA-1 (exact match = reliable identification).
-    pub async fn versions_by_hash(&self, sha1s: &[String]) -> AppResult<std::collections::HashMap<String, ContentVersion>> {
+    pub async fn versions_by_hash(
+        &self,
+        sha1s: &[String],
+    ) -> AppResult<std::collections::HashMap<String, ContentVersion>> {
         if sha1s.is_empty() {
             return Ok(Default::default());
         }
@@ -156,11 +194,18 @@ impl Modrinth {
             .error_for_status()
             .map_err(|e| AppError::new("network", "Modrinth 文件识别失败").with_detail(e))?;
         let v: std::collections::HashMap<String, Value> = r.json().await?;
-        Ok(v.into_iter().map(|(h, ver)| (h, parse_version(&ver))).collect())
+        Ok(v.into_iter()
+            .map(|(h, ver)| (h, parse_version(&ver)))
+            .collect())
     }
 
     /// Latest compatible version for each hash.
-    pub async fn updates_by_hash(&self, sha1s: &[String], loaders: &[String], game_versions: &[String]) -> AppResult<std::collections::HashMap<String, ContentVersion>> {
+    pub async fn updates_by_hash(
+        &self,
+        sha1s: &[String],
+        loaders: &[String],
+        game_versions: &[String],
+    ) -> AppResult<std::collections::HashMap<String, ContentVersion>> {
         if sha1s.is_empty() {
             return Ok(Default::default());
         }
@@ -177,21 +222,34 @@ impl Modrinth {
             .error_for_status()
             .map_err(|e| AppError::new("network", "Modrinth 更新检查失败").with_detail(e))?;
         let v: std::collections::HashMap<String, Value> = r.json().await?;
-        Ok(v.into_iter().map(|(h, ver)| (h, parse_version(&ver))).collect())
+        Ok(v.into_iter()
+            .map(|(h, ver)| (h, parse_version(&ver)))
+            .collect())
     }
 
     pub async fn versions_by_ids(&self, ids: &[String]) -> AppResult<Vec<ContentVersion>> {
         if ids.is_empty() {
             return Ok(vec![]);
         }
-        let v = self.get(&format!("{API}/versions?ids={}", enc(&serde_json::to_string(ids)?))).await?;
-        Ok(v.as_array().map(|a| a.iter().map(parse_version).collect()).unwrap_or_default())
+        let v = self
+            .get(&format!(
+                "{API}/versions?ids={}",
+                enc(&serde_json::to_string(ids)?)
+            ))
+            .await?;
+        Ok(v.as_array()
+            .map(|a| a.iter().map(parse_version).collect())
+            .unwrap_or_default())
     }
 
     pub async fn categories(&self) -> AppResult<Vec<(String, String)>> {
         let v = self.get(&format!("{API}/tag/category")).await?;
         Ok(v.as_array()
-            .map(|a| a.iter().map(|c| (s(c, "name"), s(c, "project_type"))).collect())
+            .map(|a| {
+                a.iter()
+                    .map(|c| (s(c, "name"), s(c, "project_type")))
+                    .collect()
+            })
             .unwrap_or_default())
     }
 }
@@ -203,12 +261,18 @@ impl ContentSource for Modrinth {
     }
 
     async fn search(&self, q: &SearchQuery) -> AppResult<SearchResult> {
-        let mut facets: Vec<Vec<String>> = vec![vec![format!("project_type:{}", if q.kind.is_empty() { "mod" } else { &q.kind })]];
+        let mut facets: Vec<Vec<String>> = vec![vec![format!(
+            "project_type:{}",
+            if q.kind.is_empty() { "mod" } else { &q.kind }
+        )]];
         if let Some(gv) = q.game_version.as_ref().filter(|s| !s.is_empty()) {
             facets.push(vec![format!("versions:{gv}")]);
         }
         if let Some(l) = q.loader.as_ref().filter(|s| !s.is_empty()) {
-            let ls: Vec<String> = l.split(',').map(|x| format!("categories:{}", x.trim())).collect();
+            let ls: Vec<String> = l
+                .split(',')
+                .map(|x| format!("categories:{}", x.trim()))
+                .collect();
             facets.push(ls);
         }
         for c in &q.categories {
@@ -251,43 +315,81 @@ impl ContentSource for Modrinth {
                     .collect()
             })
             .unwrap_or_default();
-        Ok(SearchResult { hits, total: u(&v, "total_hits"), offset: q.offset, limit })
+        Ok(SearchResult {
+            hits,
+            total: u(&v, "total_hits"),
+            offset: q.offset,
+            limit,
+        })
     }
 
     async fn project(&self, id: &str) -> AppResult<Project> {
         let p = self.get(&format!("{API}/project/{}", enc(id))).await?;
         let mut proj = parse_project(&p);
-        if let Ok(members) = self.get(&format!("{API}/project/{}/members", enc(id))).await {
+        if let Ok(members) = self
+            .get(&format!("{API}/project/{}/members", enc(id)))
+            .await
+        {
             let owner = members.as_array().and_then(|a| {
-                a.iter().find(|m| s(m, "role") == "Owner").or_else(|| a.first()).and_then(|m| m.get("user")).map(|u| s(u, "username"))
+                a.iter()
+                    .find(|m| s(m, "role") == "Owner")
+                    .or_else(|| a.first())
+                    .and_then(|m| m.get("user"))
+                    .map(|u| s(u, "username"))
             });
             proj.author = owner.unwrap_or_default();
         }
         Ok(proj)
     }
 
-    async fn versions(&self, project_id: &str, f: &VersionFilter) -> AppResult<Vec<ContentVersion>> {
-        let mut url = format!("{API}/project/{}/version?include_changelog=false", enc(project_id));
+    async fn versions(
+        &self,
+        project_id: &str,
+        f: &VersionFilter,
+    ) -> AppResult<Vec<ContentVersion>> {
+        let mut url = format!(
+            "{API}/project/{}/version?include_changelog=false",
+            enc(project_id)
+        );
         if !f.loaders.is_empty() {
-            url.push_str(&format!("&loaders={}", enc(&serde_json::to_string(&f.loaders)?)));
+            url.push_str(&format!(
+                "&loaders={}",
+                enc(&serde_json::to_string(&f.loaders)?)
+            ));
         }
         if let Some(gv) = &f.game_version {
-            url.push_str(&format!("&game_versions={}", enc(&serde_json::to_string(&[gv])?)));
+            url.push_str(&format!(
+                "&game_versions={}",
+                enc(&serde_json::to_string(&[gv])?)
+            ));
         }
         let v = self.get(&url).await?;
-        Ok(v.as_array().map(|a| a.iter().map(parse_version).collect()).unwrap_or_default())
+        Ok(v.as_array()
+            .map(|a| a.iter().map(parse_version).collect())
+            .unwrap_or_default())
     }
 
     async fn version(&self, version_id: &str) -> AppResult<ContentVersion> {
-        Ok(parse_version(&self.get(&format!("{API}/version/{}", enc(version_id))).await?))
+        Ok(parse_version(
+            &self
+                .get(&format!("{API}/version/{}", enc(version_id)))
+                .await?,
+        ))
     }
 
     async fn projects(&self, ids: &[String]) -> AppResult<Vec<Project>> {
         if ids.is_empty() {
             return Ok(vec![]);
         }
-        let v = self.get(&format!("{API}/projects?ids={}", enc(&serde_json::to_string(ids)?))).await?;
-        Ok(v.as_array().map(|a| a.iter().map(parse_project).collect()).unwrap_or_default())
+        let v = self
+            .get(&format!(
+                "{API}/projects?ids={}",
+                enc(&serde_json::to_string(ids)?)
+            ))
+            .await?;
+        Ok(v.as_array()
+            .map(|a| a.iter().map(parse_project).collect())
+            .unwrap_or_default())
     }
 }
 
@@ -314,10 +416,32 @@ mod tests {
     #[ignore]
     async fn modrinth_live() {
         let m = Modrinth::new(crate::net::build_client(&Default::default()).unwrap());
-        let r = m.search(&SearchQuery { query: "sodium".into(), kind: "mod".into(), game_version: Some("1.21.1".into()), loader: Some("fabric".into()), limit: 5, ..Default::default() }).await.unwrap();
+        let r = m
+            .search(&SearchQuery {
+                query: "sodium".into(),
+                kind: "mod".into(),
+                game_version: Some("1.21.1".into()),
+                loader: Some("fabric".into()),
+                limit: 5,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
         assert!(r.hits.iter().any(|h| h.slug == "sodium"));
-        let vs = m.versions("iris", &VersionFilter { game_version: Some("1.21.1".into()), loaders: vec!["fabric".into()] }).await.unwrap();
+        let vs = m
+            .versions(
+                "iris",
+                &VersionFilter {
+                    game_version: Some("1.21.1".into()),
+                    loaders: vec!["fabric".into()],
+                },
+            )
+            .await
+            .unwrap();
         assert!(!vs.is_empty());
-        assert!(vs.iter().all(|v| v.game_versions.contains(&"1.21.1".to_string())));
+        assert!(
+            vs.iter()
+                .all(|v| v.game_versions.contains(&"1.21.1".to_string()))
+        );
     }
 }

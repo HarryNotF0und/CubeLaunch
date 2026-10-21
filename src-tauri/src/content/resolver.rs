@@ -66,24 +66,44 @@ pub async fn plan(
     is_client: bool,
 ) -> AppResult<InstallPlan> {
     let mut out = InstallPlan::default();
-    let installed_by_project: HashMap<&str, &InstalledRef> = installed.iter().map(|i| (i.project_id.as_str(), i)).collect();
+    let installed_by_project: HashMap<&str, &InstalledRef> = installed
+        .iter()
+        .map(|i| (i.project_id.as_str(), i))
+        .collect();
     let mut visited: HashSet<String> = HashSet::new();
     let mut titles: HashMap<String, String> = HashMap::new();
     let mut incompatible: Vec<(String, String)> = Vec::new(); // (project, by)
     let mut queue: VecDeque<(String, Option<String>, String, bool)> = VecDeque::new();
-    queue.push_back((req.project_id.clone(), req.version_id.clone(), "requested".into(), true));
+    queue.push_back((
+        req.project_id.clone(),
+        req.version_id.clone(),
+        "requested".into(),
+        true,
+    ));
 
     while let Some((pid, vid, reason, is_root)) = queue.pop_front() {
         if !visited.insert(pid.clone()) {
             continue; // cycle or duplicate
         }
-        let project = match src.projects(std::slice::from_ref(&pid)).await?.into_iter().next() {
+        let project = match src
+            .projects(std::slice::from_ref(&pid))
+            .await?
+            .into_iter()
+            .next()
+        {
             Some(p) => p,
             None => {
-                out.unresolved.push(format!("找不到依赖项目 {pid}（{reason} 需要）"));
+                out.unresolved
+                    .push(format!("找不到依赖项目 {pid}（{reason} 需要）"));
                 continue;
             }
         };
+        // Requests may use a slug; always continue with the canonical project id.
+        let canonical = project.id.clone();
+        if canonical != pid && !visited.insert(canonical.clone()) {
+            continue; // same project already reached through its id
+        }
+        let pid = canonical;
         titles.insert(pid.clone(), project.title.clone());
         if let Some(existing) = installed_by_project.get(pid.as_str()) {
             if !is_root {
@@ -91,14 +111,21 @@ pub async fn plan(
                 continue;
             }
             if vid.is_some() && existing.version_id == vid {
-                out.warnings.push(format!("{} 的这个版本已经安装", project.title));
+                out.warnings
+                    .push(format!("{} 的这个版本已经安装", project.title));
                 continue;
             }
         }
         if is_client && project.client_side == "unsupported" {
-            out.warnings.push(format!("{} 仅适用于服务端，安装到客户端没有作用", project.title));
+            out.warnings.push(format!(
+                "{} 仅适用于服务端，安装到客户端没有作用",
+                project.title
+            ));
             if is_root {
-                return Err(AppError::new("server_only", format!("{} 是仅服务端内容，不能安装到客户端实例", project.title)));
+                return Err(AppError::new(
+                    "server_only",
+                    format!("{} 是仅服务端内容，不能安装到客户端实例", project.title),
+                ));
             }
             continue;
         }
@@ -106,15 +133,27 @@ pub async fn plan(
             Some(v) => {
                 let ver = src.version(v).await?;
                 // A pinned version must still fit the instance.
-                if let Some(gv) = &filter.game_version {
-                    if !ver.game_versions.is_empty() && !ver.game_versions.contains(gv) && req.kind == "mod" {
-                        out.warnings.push(format!("{} {} 未声明支持 {gv}", project.title, ver.version_number));
-                    }
+                if let Some(gv) = &filter.game_version
+                    && !ver.game_versions.is_empty()
+                    && !ver.game_versions.contains(gv)
+                    && req.kind == "mod"
+                {
+                    out.warnings.push(format!(
+                        "{} {} 未声明支持 {gv}",
+                        project.title, ver.version_number
+                    ));
                 }
                 Some(ver)
             }
             None => {
-                let f = if is_root { filter.clone() } else { VersionFilter { game_version: filter.game_version.clone(), loaders: filter.loaders.clone() } };
+                let f = if is_root {
+                    filter.clone()
+                } else {
+                    VersionFilter {
+                        game_version: filter.game_version.clone(),
+                        loaders: filter.loaders.clone(),
+                    }
+                };
                 best_version(src.versions(&pid, &f).await?)
             }
         };
@@ -123,7 +162,11 @@ pub async fn plan(
                 "{} 没有与当前实例（{}{}）兼容的版本",
                 project.title,
                 filter.game_version.clone().unwrap_or_default(),
-                if filter.loaders.is_empty() { String::new() } else { format!(" / {}", filter.loaders.join("、")) }
+                if filter.loaders.is_empty() {
+                    String::new()
+                } else {
+                    format!(" / {}", filter.loaders.join("、"))
+                }
             );
             if is_root {
                 return Err(AppError::new("no_compatible_version", msg));
@@ -131,17 +174,37 @@ pub async fn plan(
             out.unresolved.push(format!("{msg}（{reason} 需要）"));
             continue;
         };
-        if version.primary_file().map(|f| f.url.is_none()).unwrap_or(true) {
-            out.unresolved.push(format!("{} 的作者不允许第三方启动器下载，请到官网手动下载", project.title));
+        if version
+            .primary_file()
+            .map(|f| f.url.is_none())
+            .unwrap_or(true)
+        {
+            out.unresolved.push(format!(
+                "{} 的作者不允许第三方启动器下载，请到官网手动下载",
+                project.title
+            ));
             continue;
         }
         if version.version_type != "release" {
-            out.warnings.push(format!("{} 只有{}版本可用（{}）", project.title, if version.version_type == "beta" { "测试" } else { "早期测试" }, version.version_number));
+            out.warnings.push(format!(
+                "{} 只有{}版本可用（{}）",
+                project.title,
+                if version.version_type == "beta" {
+                    "测试"
+                } else {
+                    "早期测试"
+                },
+                version.version_number
+            ));
         }
         for d in &version.dependencies {
-            let Some(dp) = d.project_id.clone() else { continue };
+            let Some(dp) = d.project_id.clone() else {
+                continue;
+            };
             match d.kind.as_str() {
-                "required" => queue.push_back((dp, d.version_id.clone(), project.title.clone(), false)),
+                "required" => {
+                    queue.push_back((dp, d.version_id.clone(), project.title.clone(), false))
+                }
                 "optional" => {
                     if !out.optional.iter().any(|o| o.project_id == dp) {
                         out.optional.push(OptionalDep {
@@ -159,9 +222,19 @@ pub async fn plan(
         out.items.push(PlanItem {
             project_id: pid.clone(),
             title: project.title.clone(),
-            kind: if is_root { req.kind.clone() } else { "mod".into() },
-            reason: if is_root { "requested".into() } else { reason.clone() },
-            replaces: installed_by_project.get(pid.as_str()).map(|i| i.file_name.clone()),
+            kind: if is_root {
+                req.kind.clone()
+            } else {
+                "mod".into()
+            },
+            reason: if is_root {
+                "requested".into()
+            } else {
+                reason.clone()
+            },
+            replaces: installed_by_project
+                .get(pid.as_str())
+                .map(|i| i.file_name.clone()),
             client_side: project.client_side.clone(),
             version,
         });
@@ -171,19 +244,32 @@ pub async fn plan(
     for (p, by) in incompatible {
         let planned = out.items.iter().any(|i| i.project_id == p);
         if planned || installed_by_project.contains_key(p.as_str()) {
-            let name = titles.get(&p).cloned().or_else(|| installed_by_project.get(p.as_str()).map(|i| i.file_name.clone())).unwrap_or(p.clone());
+            let name = titles
+                .get(&p)
+                .cloned()
+                .or_else(|| {
+                    installed_by_project
+                        .get(p.as_str())
+                        .map(|i| i.file_name.clone())
+                })
+                .unwrap_or(p.clone());
             out.conflicts.push(format!("{by} 与 {name} 不兼容"));
         }
     }
     // Names for optional deps (one batched request).
-    let ids: Vec<String> = out.optional.iter().filter(|o| !out.items.iter().any(|i| i.project_id == o.project_id)).map(|o| o.project_id.clone()).collect();
+    let ids: Vec<String> = out
+        .optional
+        .iter()
+        .filter(|o| !out.items.iter().any(|i| i.project_id == o.project_id))
+        .map(|o| o.project_id.clone())
+        .collect();
     out.optional.retain(|o| ids.contains(&o.project_id));
-    if !ids.is_empty() {
-        if let Ok(ps) = src.projects(&ids).await {
-            for o in &mut out.optional {
-                if let Some(p) = ps.iter().find(|p| p.id == o.project_id) {
-                    o.title = p.title.clone();
-                }
+    if !ids.is_empty()
+        && let Ok(ps) = src.projects(&ids).await
+    {
+        for o in &mut out.optional {
+            if let Some(p) = ps.iter().find(|p| p.id == o.project_id) {
+                o.title = p.title.clone();
             }
         }
     }
@@ -229,7 +315,13 @@ mod tests {
         }
     }
 
-    fn ver(id: &str, pid: &str, gv: &str, loader: &str, deps: &[(&str, &str, Option<&str>)]) -> ContentVersion {
+    fn ver(
+        id: &str,
+        pid: &str,
+        gv: &str,
+        loader: &str,
+        deps: &[(&str, &str, Option<&str>)],
+    ) -> ContentVersion {
         ContentVersion {
             source: "modrinth".into(),
             id: id.into(),
@@ -241,8 +333,23 @@ mod tests {
             version_type: "release".into(),
             date_published: "2026".into(),
             downloads: 0,
-            files: vec![ContentFile { url: Some(format!("https://cdn.modrinth.com/{id}.jar")), file_name: format!("{id}.jar"), size: 1, primary: true, sha1: Some("a".into()), sha512: None }],
-            dependencies: deps.iter().map(|(p, k, v)| Dependency { project_id: Some(p.to_string()), version_id: v.map(String::from), kind: k.to_string(), file_name: None }).collect(),
+            files: vec![ContentFile {
+                url: Some(format!("https://cdn.modrinth.com/{id}.jar")),
+                file_name: format!("{id}.jar"),
+                size: 1,
+                primary: true,
+                sha1: Some("a".into()),
+                sha512: None,
+            }],
+            dependencies: deps
+                .iter()
+                .map(|(p, k, v)| Dependency {
+                    project_id: Some(p.to_string()),
+                    version_id: v.map(String::from),
+                    kind: k.to_string(),
+                    file_name: None,
+                })
+                .collect(),
             changelog: None,
         }
     }
@@ -256,7 +363,10 @@ mod tests {
             unimplemented!()
         }
         async fn project(&self, id: &str) -> AppResult<Project> {
-            self.projects.get(id).cloned().ok_or_else(|| AppError::not_found("x"))
+            self.projects
+                .get(id)
+                .cloned()
+                .ok_or_else(|| AppError::not_found("x"))
         }
         async fn versions(&self, pid: &str, f: &VersionFilter) -> AppResult<Vec<ContentVersion>> {
             *self.calls.lock().unwrap() += 1;
@@ -266,40 +376,111 @@ mod tests {
                 .cloned()
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|v| f.game_version.as_ref().map(|g| v.game_versions.contains(g)).unwrap_or(true))
+                .filter(|v| {
+                    f.game_version
+                        .as_ref()
+                        .map(|g| v.game_versions.contains(g))
+                        .unwrap_or(true)
+                })
                 .filter(|v| f.loaders.is_empty() || v.loaders.iter().any(|l| f.loaders.contains(l)))
                 .collect())
         }
         async fn version(&self, id: &str) -> AppResult<ContentVersion> {
-            self.versions.values().flatten().find(|v| v.id == id).cloned().ok_or_else(|| AppError::not_found("v"))
+            self.versions
+                .values()
+                .flatten()
+                .find(|v| v.id == id)
+                .cloned()
+                .ok_or_else(|| AppError::not_found("v"))
         }
         async fn projects(&self, ids: &[String]) -> AppResult<Vec<Project>> {
-            Ok(ids.iter().filter_map(|i| self.projects.get(i).cloned()).collect())
+            Ok(ids
+                .iter()
+                .filter_map(|i| self.projects.get(i).cloned())
+                .collect())
         }
     }
 
     fn filter() -> VersionFilter {
-        VersionFilter { game_version: Some("1.21.1".into()), loaders: vec!["fabric".into()] }
+        VersionFilter {
+            game_version: Some("1.21.1".into()),
+            loaders: vec!["fabric".into()],
+        }
     }
 
     fn fake() -> Fake {
         let mut f = Fake::default();
-        for (id, side) in [("iris", "required"), ("sodium", "required"), ("api", "optional"), ("a", "required"), ("b", "required"), ("opt", "optional"), ("srv", "unsupported"), ("bad", "required")] {
+        for (id, side) in [
+            ("iris", "required"),
+            ("sodium", "required"),
+            ("api", "optional"),
+            ("a", "required"),
+            ("b", "required"),
+            ("opt", "optional"),
+            ("srv", "unsupported"),
+            ("bad", "required"),
+        ] {
             f.projects.insert(id.into(), proj(id, side));
         }
-        f.versions.insert("iris".into(), vec![ver("iris-1", "iris", "1.21.1", "fabric", &[("sodium", "required", Some("sodium-pinned")), ("opt", "optional", None)])]);
-        f.versions.insert("sodium".into(), vec![ver("sodium-latest", "sodium", "1.21.1", "fabric", &[]), ver("sodium-pinned", "sodium", "1.21.1", "fabric", &[])]);
+        f.versions.insert(
+            "iris".into(),
+            vec![ver(
+                "iris-1",
+                "iris",
+                "1.21.1",
+                "fabric",
+                &[
+                    ("sodium", "required", Some("sodium-pinned")),
+                    ("opt", "optional", None),
+                ],
+            )],
+        );
+        f.versions.insert(
+            "sodium".into(),
+            vec![
+                ver("sodium-latest", "sodium", "1.21.1", "fabric", &[]),
+                ver("sodium-pinned", "sodium", "1.21.1", "fabric", &[]),
+            ],
+        );
         // a <-> b cycle
-        f.versions.insert("a".into(), vec![ver("a-1", "a", "1.21.1", "fabric", &[("b", "required", None), ("bad", "incompatible", None)])]);
-        f.versions.insert("b".into(), vec![ver("b-1", "b", "1.21.1", "fabric", &[("a", "required", None), ("api", "required", None)])]);
-        f.versions.insert("api".into(), vec![ver("api-1", "api", "1.21.1", "fabric", &[])]);
-        f.versions.insert("srv".into(), vec![ver("srv-1", "srv", "1.21.1", "fabric", &[])]);
+        f.versions.insert(
+            "a".into(),
+            vec![ver(
+                "a-1",
+                "a",
+                "1.21.1",
+                "fabric",
+                &[("b", "required", None), ("bad", "incompatible", None)],
+            )],
+        );
+        f.versions.insert(
+            "b".into(),
+            vec![ver(
+                "b-1",
+                "b",
+                "1.21.1",
+                "fabric",
+                &[("a", "required", None), ("api", "required", None)],
+            )],
+        );
+        f.versions.insert(
+            "api".into(),
+            vec![ver("api-1", "api", "1.21.1", "fabric", &[])],
+        );
+        f.versions.insert(
+            "srv".into(),
+            vec![ver("srv-1", "srv", "1.21.1", "fabric", &[])],
+        );
         f.versions.insert("opt".into(), vec![]);
         f
     }
 
     fn req(p: &str) -> Request {
-        Request { project_id: p.into(), version_id: None, kind: "mod".into() }
+        Request {
+            project_id: p.into(),
+            version_id: None,
+            kind: "mod".into(),
+        }
     }
 
     #[tokio::test]
@@ -316,18 +497,34 @@ mod tests {
     #[tokio::test]
     async fn cycles_terminate_and_installed_deps_are_skipped() {
         let f = fake();
-        let installed = vec![InstalledRef { project_id: "api".into(), file_name: "api-1.jar".into(), version_id: Some("api-1".into()) }];
-        let p = plan(&f, &installed, &filter(), req("a"), true).await.unwrap();
+        let installed = vec![InstalledRef {
+            project_id: "api".into(),
+            file_name: "api-1.jar".into(),
+            version_id: Some("api-1".into()),
+        }];
+        let p = plan(&f, &installed, &filter(), req("a"), true)
+            .await
+            .unwrap();
         let ids: Vec<&str> = p.items.iter().map(|i| i.project_id.as_str()).collect();
-        assert_eq!(ids, vec!["a", "b"], "cycle visited once, installed api skipped");
+        assert_eq!(
+            ids,
+            vec!["a", "b"],
+            "cycle visited once, installed api skipped"
+        );
         assert_eq!(p.satisfied, vec!["API"]);
     }
 
     #[tokio::test]
     async fn conflicts_reported() {
         let f = fake();
-        let installed = vec![InstalledRef { project_id: "bad".into(), file_name: "bad.jar".into(), version_id: None }];
-        let p = plan(&f, &installed, &filter(), req("a"), true).await.unwrap();
+        let installed = vec![InstalledRef {
+            project_id: "bad".into(),
+            file_name: "bad.jar".into(),
+            version_id: None,
+        }];
+        let p = plan(&f, &installed, &filter(), req("a"), true)
+            .await
+            .unwrap();
         assert_eq!(p.conflicts.len(), 1);
         assert!(p.conflicts[0].contains("A"));
     }
@@ -335,24 +532,52 @@ mod tests {
     #[tokio::test]
     async fn no_compatible_version_is_an_error_not_a_guess() {
         let f = fake();
-        let other = VersionFilter { game_version: Some("1.20.1".into()), loaders: vec!["fabric".into()] };
+        let other = VersionFilter {
+            game_version: Some("1.20.1".into()),
+            loaders: vec!["fabric".into()],
+        };
         let e = plan(&f, &[], &other, req("iris"), true).await.unwrap_err();
         assert_eq!(e.code, "no_compatible_version");
-        let forge = VersionFilter { game_version: Some("1.21.1".into()), loaders: vec!["forge".into()] };
+        let forge = VersionFilter {
+            game_version: Some("1.21.1".into()),
+            loaders: vec!["forge".into()],
+        };
         assert!(plan(&f, &[], &forge, req("sodium"), true).await.is_err());
     }
 
     #[tokio::test]
     async fn server_only_blocked_for_client() {
         let f = fake();
-        assert_eq!(plan(&f, &[], &filter(), req("srv"), true).await.unwrap_err().code, "server_only");
+        assert_eq!(
+            plan(&f, &[], &filter(), req("srv"), true)
+                .await
+                .unwrap_err()
+                .code,
+            "server_only"
+        );
     }
 
     #[tokio::test]
     async fn reinstalling_marks_replacement() {
         let f = fake();
-        let installed = vec![InstalledRef { project_id: "sodium".into(), file_name: "old-sodium.jar".into(), version_id: Some("old".into()) }];
-        let p = plan(&f, &installed, &filter(), Request { project_id: "sodium".into(), version_id: Some("sodium-latest".into()), kind: "mod".into() }, true).await.unwrap();
+        let installed = vec![InstalledRef {
+            project_id: "sodium".into(),
+            file_name: "old-sodium.jar".into(),
+            version_id: Some("old".into()),
+        }];
+        let p = plan(
+            &f,
+            &installed,
+            &filter(),
+            Request {
+                project_id: "sodium".into(),
+                version_id: Some("sodium-latest".into()),
+                kind: "mod".into(),
+            },
+            true,
+        )
+        .await
+        .unwrap();
         assert_eq!(p.items[0].replaces.as_deref(), Some("old-sodium.jar"));
     }
 }

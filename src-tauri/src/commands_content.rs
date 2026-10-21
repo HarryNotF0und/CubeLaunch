@@ -1,6 +1,8 @@
 //! Commands for content, modpacks, transfers, OptiFine and cache maintenance.
 
-use crate::content::{self, local, resolver, ContentSource, Project, SearchQuery, SearchResult, VersionFilter};
+use crate::content::{
+    self, ContentSource, Project, SearchQuery, SearchResult, VersionFilter, local, resolver,
+};
 use crate::error::{AppError, AppResult};
 use crate::instance::{self, CopyOptions, Instance};
 use crate::modpack;
@@ -26,7 +28,11 @@ pub struct SourceStatus {
 #[tauri::command]
 pub fn content_sources() -> SourceStatus {
     let cf = content::curseforge::api_key();
-    SourceStatus { modrinth: true, curseforge_message: cf.as_ref().err().map(|e| e.message.clone()), curseforge: cf.is_ok() }
+    SourceStatus {
+        modrinth: true,
+        curseforge_message: cf.as_ref().err().map(|e| e.message.clone()),
+        curseforge: cf.is_ok(),
+    }
 }
 
 #[tauri::command]
@@ -35,7 +41,11 @@ pub fn set_curseforge_key(key: Option<String>) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub async fn content_search(state: S<'_>, source: String, query: SearchQuery) -> AppResult<SearchResult> {
+pub async fn content_search(
+    state: S<'_>,
+    source: String,
+    query: SearchQuery,
+) -> AppResult<SearchResult> {
     content::source(&state, &source)?.search(&query).await
 }
 
@@ -46,18 +56,33 @@ pub async fn content_project(state: S<'_>, source: String, id: String) -> AppRes
 
 #[tauri::command]
 pub async fn content_categories(state: S<'_>) -> AppResult<Vec<(String, String)>> {
-    content::modrinth::Modrinth::new(state.client()).categories().await
+    content::modrinth::Modrinth::new(state.client())
+        .categories()
+        .await
 }
 
 /// Versions of a project. With `instance_id` the list is filtered to that instance
 /// (unless `all` is set, which the UI uses for an explicit "show incompatible" toggle).
 #[tauri::command]
-pub async fn content_versions(state: S<'_>, source: String, project_id: String, kind: String, instance_id: Option<String>, all: bool) -> AppResult<Vec<content::ContentVersion>> {
+pub async fn content_versions(
+    state: S<'_>,
+    source: String,
+    project_id: String,
+    kind: String,
+    instance_id: Option<String>,
+    all: bool,
+) -> AppResult<Vec<content::ContentVersion>> {
     let src = content::source(&state, &source)?;
     let filter = match (&instance_id, all) {
         (Some(id), false) => {
             let inst = instance::get(&state.db, id)?;
-            let sl = if kind == "shader" { content::install::shader_runtime(&state, &inst).await?.shader_loaders } else { vec![] };
+            let sl = if kind == "shader" {
+                content::install::shader_runtime(&state, &inst)
+                    .await?
+                    .shader_loaders
+            } else {
+                vec![]
+            };
             content::filter_for(&kind, &inst, &sl)?
         }
         _ => VersionFilter::default(),
@@ -72,7 +97,11 @@ fn installed_refs(state: &AppState, inst: &Instance) -> AppResult<Vec<resolver::
     for k in ["mod", "shader", "resourcepack"] {
         for r in local::scan(&state.db, &state.paths, inst, k)? {
             if let Some(p) = r.project_id {
-                out.push(resolver::InstalledRef { project_id: p, file_name: r.file_name, version_id: r.version_id });
+                out.push(resolver::InstalledRef {
+                    project_id: p,
+                    file_name: r.file_name,
+                    version_id: r.version_id,
+                });
             }
         }
     }
@@ -81,16 +110,40 @@ fn installed_refs(state: &AppState, inst: &Instance) -> AppResult<Vec<resolver::
 
 /// Resolve what installing a project into an instance would do (shown before confirming).
 #[tauri::command]
-pub async fn plan_install(state: S<'_>, source: String, instance_id: String, project_id: String, version_id: Option<String>, kind: String) -> AppResult<resolver::InstallPlan> {
+pub async fn plan_install(
+    state: S<'_>,
+    source: String,
+    instance_id: String,
+    project_id: String,
+    version_id: Option<String>,
+    kind: String,
+) -> AppResult<resolver::InstallPlan> {
     let inst = instance::get(&state.db, &instance_id)?;
     if kind == "modpack" {
         return Err(AppError::invalid("整合包请使用“安装为新实例”"));
     }
-    let sl = if kind == "shader" { content::install::shader_runtime(&state, &inst).await?.shader_loaders } else { vec![] };
+    let sl = if kind == "shader" {
+        content::install::shader_runtime(&state, &inst)
+            .await?
+            .shader_loaders
+    } else {
+        vec![]
+    };
     let filter = content::filter_for(&kind, &inst, &sl)?;
     let src = content::source(&state, &source)?;
     let installed = installed_refs(&state, &inst)?;
-    let mut plan = resolver::plan(src.as_ref(), &installed, &filter, resolver::Request { project_id, version_id, kind: kind.clone() }, true).await?;
+    let mut plan = resolver::plan(
+        src.as_ref(),
+        &installed,
+        &filter,
+        resolver::Request {
+            project_id,
+            version_id,
+            kind: kind.clone(),
+        },
+        true,
+    )
+    .await?;
     if kind == "shader" {
         let rt = content::install::shader_runtime(&state, &inst).await?;
         if rt.installed.is_none() {
@@ -112,7 +165,12 @@ pub struct ConfirmItem {
 }
 
 #[tauri::command]
-pub fn install_content(state: S, source: String, instance_id: String, items: Vec<ConfirmItem>) -> AppResult<String> {
+pub fn install_content(
+    state: S,
+    source: String,
+    instance_id: String,
+    items: Vec<ConfirmItem>,
+) -> AppResult<String> {
     let inst = instance::get(&state.db, &instance_id)?;
     state.ensure_not_running(&inst.id)?;
     if items.is_empty() {
@@ -121,7 +179,11 @@ pub fn install_content(state: S, source: String, instance_id: String, items: Vec
     for i in &items {
         content::folder_for(&i.kind)?;
     }
-    let title = if items.len() == 1 { format!("安装 {} 到 {}", items[0].title, inst.name) } else { format!("安装 {} 项内容到 {}", items.len(), inst.name) };
+    let title = if items.len() == 1 {
+        format!("安装 {} 到 {}", items[0].title, inst.name)
+    } else {
+        format!("安装 {} 项内容到 {}", items.len(), inst.name)
+    };
     let job_items: Vec<content::install::JobItem> = items
         .into_iter()
         .map(|i| content::install::JobItem {
@@ -129,22 +191,40 @@ pub fn install_content(state: S, source: String, instance_id: String, items: Vec
             project_id: i.project_id,
             version_id: i.version_id,
             kind: i.kind,
-            dependency_of: if i.reason == "requested" { None } else { Some(i.reason) },
+            dependency_of: if i.reason == "requested" {
+                None
+            } else {
+                Some(i.reason)
+            },
             title: i.title,
             client_side: i.client_side,
         })
         .collect();
-    state.jobs.submit("install_content", &title, Some(&inst.id), json!({"instanceId": inst.id, "items": job_items}))
+    state.jobs.submit(
+        "install_content",
+        &title,
+        Some(&inst.id),
+        json!({"instanceId": inst.id, "items": job_items}),
+    )
 }
 
 #[tauri::command]
-pub fn list_content(state: S, instance_id: String, kind: String) -> AppResult<Vec<local::Installed>> {
+pub fn list_content(
+    state: S,
+    instance_id: String,
+    kind: String,
+) -> AppResult<Vec<local::Installed>> {
     let inst = instance::get(&state.db, &instance_id)?;
     local::scan(&state.db, &state.paths, &inst, &kind)
 }
 
 #[tauri::command]
-pub fn set_content_enabled(state: S, instance_id: String, ids: Vec<i64>, enabled: bool) -> AppResult<()> {
+pub fn set_content_enabled(
+    state: S,
+    instance_id: String,
+    ids: Vec<i64>,
+    enabled: bool,
+) -> AppResult<()> {
     let inst = instance::get(&state.db, &instance_id)?;
     state.ensure_not_running(&inst.id)?;
     for id in ids {
@@ -170,13 +250,27 @@ pub async fn identify_content(state: S<'_>, instance_id: String) -> AppResult<us
     let mr = content::modrinth::Modrinth::new(state.client());
     let mut n = 0;
     for kind in ["mod", "resourcepack", "shader"] {
-        let recs: Vec<local::Installed> = local::scan(&state.db, &state.paths, &inst, kind)?.into_iter().filter(|r| r.source == "local" && r.sha1.is_some()).collect();
+        let recs: Vec<local::Installed> = local::scan(&state.db, &state.paths, &inst, kind)?
+            .into_iter()
+            .filter(|r| r.source == "local" && r.sha1.is_some())
+            .collect();
         let hashes: Vec<String> = recs.iter().filter_map(|r| r.sha1.clone()).collect();
         let found = mr.versions_by_hash(&hashes).await?;
-        let ids: Vec<String> = found.values().map(|v| v.project_id.clone()).collect::<HashSet<_>>().into_iter().collect();
-        let projects = if ids.is_empty() { vec![] } else { mr.projects(&ids).await? };
+        let ids: Vec<String> = found
+            .values()
+            .map(|v| v.project_id.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let projects = if ids.is_empty() {
+            vec![]
+        } else {
+            mr.projects(&ids).await?
+        };
         for r in recs {
-            let Some(v) = r.sha1.as_ref().and_then(|h| found.get(h)) else { continue };
+            let Some(v) = r.sha1.as_ref().and_then(|h| found.get(h)) else {
+                continue;
+            };
             let p = projects.iter().find(|p| p.id == v.project_id);
             let mut u = r.clone();
             u.source = "modrinth".into();
@@ -185,7 +279,11 @@ pub async fn identify_content(state: S<'_>, instance_id: String) -> AppResult<us
             u.version_number = Some(v.version_number.clone());
             u.title = p.map(|p| p.title.clone());
             u.client_side = p.map(|p| p.client_side.clone());
-            u.sha512 = v.files.iter().find(|f| f.sha1 == r.sha1).and_then(|f| f.sha512.clone());
+            u.sha512 = v
+                .files
+                .iter()
+                .find(|f| f.sha1 == r.sha1)
+                .and_then(|f| f.sha512.clone());
             local::insert(&state.db, &u)?;
             n += 1;
         }
@@ -212,19 +310,30 @@ pub async fn check_updates(state: S<'_>, instance_id: String) -> AppResult<Vec<U
     let mr = content::modrinth::Modrinth::new(state.client());
     let mut out = Vec::new();
     for kind in ["mod", "resourcepack", "shader"] {
-        let recs: Vec<local::Installed> = local::scan(&state.db, &state.paths, &inst, kind)?.into_iter().filter(|r| r.source == "modrinth" && r.sha1.is_some()).collect();
+        let recs: Vec<local::Installed> = local::scan(&state.db, &state.paths, &inst, kind)?
+            .into_iter()
+            .filter(|r| r.source == "modrinth" && r.sha1.is_some())
+            .collect();
         if recs.is_empty() {
             continue;
         }
         let loaders = match kind {
             "mod" => content::compatible_mod_loaders(&inst.loader, &inst.mc_version),
-            "shader" => content::install::shader_runtime(&state, &inst).await?.shader_loaders,
+            "shader" => {
+                content::install::shader_runtime(&state, &inst)
+                    .await?
+                    .shader_loaders
+            }
             _ => vec!["minecraft".into()],
         };
         let hashes: Vec<String> = recs.iter().filter_map(|r| r.sha1.clone()).collect();
-        let upd = mr.updates_by_hash(&hashes, &loaders, std::slice::from_ref(&inst.mc_version)).await?;
+        let upd = mr
+            .updates_by_hash(&hashes, &loaders, std::slice::from_ref(&inst.mc_version))
+            .await?;
         for r in recs {
-            let Some(v) = r.sha1.as_ref().and_then(|h| upd.get(h)) else { continue };
+            let Some(v) = r.sha1.as_ref().and_then(|h| upd.get(h)) else {
+                continue;
+            };
             if Some(&v.id) != r.version_id.as_ref() && v.files.iter().all(|f| f.sha1 != r.sha1) {
                 out.push(UpdateInfo {
                     content_id: r.id,
@@ -243,7 +352,11 @@ pub async fn check_updates(state: S<'_>, instance_id: String) -> AppResult<Vec<U
 }
 
 #[tauri::command]
-pub fn content_history(state: S, instance_id: String, project_id: String) -> AppResult<Vec<local::HistoryEntry>> {
+pub fn content_history(
+    state: S,
+    instance_id: String,
+    project_id: String,
+) -> AppResult<Vec<local::HistoryEntry>> {
     local::history(&state.db, &instance_id, &project_id)
 }
 
@@ -255,7 +368,10 @@ pub fn rollback_content(state: S, instance_id: String, history_id: i64) -> AppRe
 }
 
 #[tauri::command]
-pub async fn shader_runtime(state: S<'_>, instance_id: String) -> AppResult<content::install::ShaderRuntime> {
+pub async fn shader_runtime(
+    state: S<'_>,
+    instance_id: String,
+) -> AppResult<content::install::ShaderRuntime> {
     let inst = instance::get(&state.db, &instance_id)?;
     content::install::shader_runtime(&state, &inst).await
 }
@@ -278,7 +394,11 @@ pub struct IntegrityReport {
 #[tauri::command]
 pub async fn check_integrity(state: S<'_>, instance_id: String) -> AppResult<IntegrityReport> {
     let inst = instance::get(&state.db, &instance_id)?;
-    let (files_ok, files_message) = match inst.version_id.as_ref().map(|v| crate::install::resolve_version(&state.paths, v)) {
+    let (files_ok, files_message) = match inst
+        .version_id
+        .as_ref()
+        .map(|v| crate::install::resolve_version(&state.paths, v))
+    {
         Some(Ok(v)) => match crate::install::verify_libraries_present(&state.paths, &v) {
             Ok(()) => (true, None),
             Err(e) => (false, Some(e.message)),
@@ -289,33 +409,53 @@ pub async fn check_integrity(state: S<'_>, instance_id: String) -> AppResult<Int
     let mods = local::scan(&state.db, &state.paths, &inst, "mod")?;
     let mut missing = Vec::new();
     let mut wrong = Vec::new();
-    let ids: Vec<String> = mods.iter().filter(|m| m.enabled && m.source == "modrinth").filter_map(|m| m.version_id.clone()).collect();
+    let ids: Vec<String> = mods
+        .iter()
+        .filter(|m| m.enabled && m.source == "modrinth")
+        .filter_map(|m| m.version_id.clone())
+        .collect();
     if !ids.is_empty() {
         let mr = content::modrinth::Modrinth::new(state.client());
         let versions = mr.versions_by_ids(&ids).await?;
-        let have: HashSet<String> = mods.iter().filter(|m| m.enabled).filter_map(|m| m.project_id.clone()).collect();
+        let have: HashSet<String> = mods
+            .iter()
+            .filter(|m| m.enabled)
+            .filter_map(|m| m.project_id.clone())
+            .collect();
         let mut need: Vec<(String, String)> = Vec::new();
         let ok_loaders = content::compatible_mod_loaders(&inst.loader, &inst.mc_version);
         for v in &versions {
-            let title = mods.iter().find(|m| m.version_id.as_ref() == Some(&v.id)).and_then(|m| m.title.clone()).unwrap_or(v.name.clone());
+            let title = mods
+                .iter()
+                .find(|m| m.version_id.as_ref() == Some(&v.id))
+                .and_then(|m| m.title.clone())
+                .unwrap_or(v.name.clone());
             if !v.loaders.iter().any(|l| ok_loaders.contains(l)) {
                 wrong.push(format!("{title}（支持 {}）", v.loaders.join("、")));
             }
             for d in &v.dependencies {
-                if d.kind == "required" {
-                    if let Some(p) = &d.project_id {
-                        if !have.contains(p) {
-                            need.push((p.clone(), title.clone()));
-                        }
-                    }
+                if d.kind == "required"
+                    && let Some(p) = &d.project_id
+                    && !have.contains(p)
+                {
+                    need.push((p.clone(), title.clone()));
                 }
             }
         }
         if !need.is_empty() {
-            let pids: Vec<String> = need.iter().map(|(p, _)| p.clone()).collect::<HashSet<_>>().into_iter().collect();
+            let pids: Vec<String> = need
+                .iter()
+                .map(|(p, _)| p.clone())
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
             let ps = mr.projects(&pids).await.unwrap_or_default();
             for (p, by) in need {
-                let name = ps.iter().find(|x| x.id == p).map(|x| x.title.clone()).unwrap_or(p.clone());
+                let name = ps
+                    .iter()
+                    .find(|x| x.id == p)
+                    .map(|x| x.title.clone())
+                    .unwrap_or(p.clone());
                 missing.push(format!("{by} 需要 {name}"));
             }
         }
@@ -323,15 +463,22 @@ pub async fn check_integrity(state: S<'_>, instance_id: String) -> AppResult<Int
     let mut seen = std::collections::HashMap::new();
     let mut dups = Vec::new();
     for m in mods.iter().filter(|m| m.enabled) {
-        if let Some(p) = &m.project_id {
-            if let Some(prev) = seen.insert(p.clone(), m.file_name.clone()) {
-                dups.push(format!("{prev} 与 {}", m.file_name));
-            }
+        if let Some(p) = &m.project_id
+            && let Some(prev) = seen.insert(p.clone(), m.file_name.clone())
+        {
+            dups.push(format!("{prev} 与 {}", m.file_name));
         }
     }
     let mods_dir = local::folder(&state.paths, &inst, "mod")?;
-    let metas: Vec<content::modmeta::ModMeta> = mods.iter().filter(|m| m.enabled).flat_map(|m| content::modmeta::read_jar(&mods_dir.join(&m.file_name))).collect();
-    let declared: Vec<String> = content::modmeta::check(&metas, &content::install::builtins(&inst)).iter().map(|v| v.describe()).collect();
+    let metas: Vec<content::modmeta::ModMeta> = mods
+        .iter()
+        .filter(|m| m.enabled)
+        .flat_map(|m| content::modmeta::read_jar(&mods_dir.join(&m.file_name)))
+        .collect();
+    let declared: Vec<String> = content::modmeta::check(&metas, &content::install::builtins(&inst))
+        .iter()
+        .map(|v| v.describe())
+        .collect();
     Ok(IntegrityReport {
         files_ok,
         files_message,
@@ -349,7 +496,11 @@ pub async fn fix_dependencies(state: S<'_>, instance_id: String) -> AppResult<Op
     let inst = instance::get(&state.db, &instance_id)?;
     let mods = local::scan(&state.db, &state.paths, &inst, "mod")?;
     let mr = content::modrinth::Modrinth::new(state.client());
-    let ids: Vec<String> = mods.iter().filter(|m| m.enabled && m.source == "modrinth").filter_map(|m| m.version_id.clone()).collect();
+    let ids: Vec<String> = mods
+        .iter()
+        .filter(|m| m.enabled && m.source == "modrinth")
+        .filter_map(|m| m.version_id.clone())
+        .collect();
     let versions = mr.versions_by_ids(&ids).await?;
     let have: HashSet<String> = mods.iter().filter_map(|m| m.project_id.clone()).collect();
     let filter = content::filter_for("mod", &inst, &[])?;
@@ -362,7 +513,18 @@ pub async fn fix_dependencies(state: S<'_>, instance_id: String) -> AppResult<Op
             if have.contains(p) || !seen.insert(p.clone()) {
                 continue;
             }
-            let plan = resolver::plan(&mr, &installed, &filter, resolver::Request { project_id: p.clone(), version_id: d.version_id.clone(), kind: "mod".into() }, true).await?;
+            let plan = resolver::plan(
+                &mr,
+                &installed,
+                &filter,
+                resolver::Request {
+                    project_id: p.clone(),
+                    version_id: d.version_id.clone(),
+                    kind: "mod".into(),
+                },
+                true,
+            )
+            .await?;
             for it in plan.items {
                 if seen.insert(it.project_id.clone()) || it.project_id == *p {
                     items.push(content::install::JobItem {
@@ -381,12 +543,22 @@ pub async fn fix_dependencies(state: S<'_>, instance_id: String) -> AppResult<Op
     if items.is_empty() {
         return Ok(None);
     }
-    Ok(Some(state.jobs.submit("install_content", &format!("修复 {} 的依赖", inst.name), Some(&inst.id), json!({"instanceId": inst.id, "items": items}))?))
+    Ok(Some(state.jobs.submit(
+        "install_content",
+        &format!("修复 {} 的依赖", inst.name),
+        Some(&inst.id),
+        json!({"instanceId": inst.id, "items": items}),
+    )?))
 }
 
 /// Import local files (drag & drop) into an instance folder.
 #[tauri::command]
-pub fn import_files(state: S, instance_id: String, kind: String, paths: Vec<String>) -> AppResult<usize> {
+pub fn import_files(
+    state: S,
+    instance_id: String,
+    kind: String,
+    paths: Vec<String>,
+) -> AppResult<usize> {
     let inst = instance::get(&state.db, &instance_id)?;
     state.ensure_not_running(&inst.id)?;
     let dir = local::folder(&state.paths, &inst, &kind)?;
@@ -394,14 +566,23 @@ pub fn import_files(state: S, instance_id: String, kind: String, paths: Vec<Stri
     let mut n = 0;
     for p in paths {
         let src = PathBuf::from(&p);
-        let Some(name) = src.file_name().map(|n| n.to_string_lossy().to_string()) else { continue };
+        let Some(name) = src.file_name().map(|n| n.to_string_lossy().to_string()) else {
+            continue;
+        };
         let lower = name.to_lowercase();
         let ok = match kind.as_str() {
             "mod" => lower.ends_with(".jar"),
             _ => lower.ends_with(".zip"),
         };
         if !ok {
-            return Err(AppError::invalid(format!("{name} 不是可识别的{}", if kind == "mod" { "模组（.jar）" } else { "资源包/光影包（.zip）" })));
+            return Err(AppError::invalid(format!(
+                "{name} 不是可识别的{}",
+                if kind == "mod" {
+                    "模组（.jar）"
+                } else {
+                    "资源包/光影包（.zip）"
+                }
+            )));
         }
         if local::file_exists(&dir, &name) {
             return Err(AppError::new("conflict", format!("{name} 已存在于实例中")));
@@ -426,7 +607,10 @@ pub fn classify_file(path: String) -> AppResult<String> {
     }
     if lower.ends_with(".zip") {
         let entries = crate::archive::list_entries(p)?;
-        if entries.iter().any(|e| e == "manifest.json" || e == "modrinth.index.json") {
+        if entries
+            .iter()
+            .any(|e| e == "manifest.json" || e == "modrinth.index.json")
+        {
             return Ok("modpack".into());
         }
         if entries.iter().any(|e| e == "cubelaunch-instance.json") {
@@ -458,7 +642,11 @@ pub fn import_modpack(state: S, path: String, name: Option<String>) -> AppResult
 }
 
 #[tauri::command]
-pub async fn install_modrinth_modpack(state: S<'_>, version_id: String, name: Option<String>) -> AppResult<Instance> {
+pub async fn install_modrinth_modpack(
+    state: S<'_>,
+    version_id: String,
+    name: Option<String>,
+) -> AppResult<Instance> {
     let st = state.inner().clone();
     let i = modpack::start_import_modrinth(&st, &version_id, name).await?;
     st.emit("instances://changed", &i.id);
@@ -466,13 +654,23 @@ pub async fn install_modrinth_modpack(state: S<'_>, version_id: String, name: Op
 }
 
 #[tauri::command]
-pub async fn export_mrpack(state: S<'_>, instance_id: String, dest: String, options: modpack::ExportOptions) -> AppResult<usize> {
+pub async fn export_mrpack(
+    state: S<'_>,
+    instance_id: String,
+    dest: String,
+    options: modpack::ExportOptions,
+) -> AppResult<usize> {
     let inst = instance::get(&state.db, &instance_id)?;
     modpack::export_mrpack(&state, &inst, Path::new(&dest), &options).await
 }
 
 #[tauri::command]
-pub async fn export_instance(state: S<'_>, instance_id: String, dest: String, options: CopyOptions) -> AppResult<()> {
+pub async fn export_instance(
+    state: S<'_>,
+    instance_id: String,
+    dest: String,
+    options: CopyOptions,
+) -> AppResult<()> {
     let st = state.inner().clone();
     tokio::task::spawn_blocking(move || {
         let inst = instance::get(&st.db, &instance_id)?;
@@ -483,7 +681,11 @@ pub async fn export_instance(state: S<'_>, instance_id: String, dest: String, op
 }
 
 #[tauri::command]
-pub async fn import_instance(state: S<'_>, path: String, name: Option<String>) -> AppResult<Instance> {
+pub async fn import_instance(
+    state: S<'_>,
+    path: String,
+    name: Option<String>,
+) -> AppResult<Instance> {
     let st = state.inner().clone();
     let inst = tokio::task::spawn_blocking({
         let st = st.clone();
@@ -504,7 +706,11 @@ pub async fn scan_launchers(extra: Option<String>) -> AppResult<Vec<transfer::Ca
 }
 
 #[tauri::command]
-pub async fn import_launcher_instance(state: S<'_>, candidate: transfer::Candidate, options: CopyOptions) -> AppResult<Instance> {
+pub async fn import_launcher_instance(
+    state: S<'_>,
+    candidate: transfer::Candidate,
+    options: CopyOptions,
+) -> AppResult<Instance> {
     let st = state.inner().clone();
     let inst = tokio::task::spawn_blocking({
         let st = st.clone();
@@ -525,15 +731,30 @@ pub fn inspect_optifine(path: String) -> AppResult<crate::optifine::OptiFineInfo
 }
 
 #[tauri::command]
-pub async fn install_optifine(state: S<'_>, instance_id: String, path: String) -> AppResult<String> {
+pub async fn install_optifine(
+    state: S<'_>,
+    instance_id: String,
+    path: String,
+) -> AppResult<String> {
     let st = state.inner().clone();
     let inst = instance::get(&st.db, &instance_id)?;
     st.ensure_no_active_job(&inst.id)?;
     // Patcher needs a Java compatible with the instance.
-    let java = match inst.version_id.as_ref().and_then(|v| crate::install::resolve_version(&st.paths, v).ok()) {
+    let java = match inst
+        .version_id
+        .as_ref()
+        .and_then(|v| crate::install::resolve_version(&st.paths, v).ok())
+    {
         Some(v) => {
             let req = crate::install::java_requirement(&v, &inst);
-            crate::java::select(&st.java_list(false).await, &req, &crate::meta::mojang::Env::current(), None).java.map(|j| j.path)
+            crate::java::select(
+                &st.java_list(false).await,
+                &req,
+                &crate::meta::mojang::Env::current(),
+                None,
+            )
+            .java
+            .map(|j| j.path)
         }
         None => None,
     };
@@ -583,17 +804,29 @@ fn referenced(state: &AppState) -> AppResult<(HashSet<String>, HashSet<PathBuf>)
     let env = crate::meta::mojang::Env::current();
     for inst in instance::list(&state.db)? {
         versions.insert(inst.mc_version.clone());
-        let Some(vid) = inst.version_id.clone() else { continue };
+        let Some(vid) = inst.version_id.clone() else {
+            continue;
+        };
         let mut id = Some(vid);
         while let Some(i) = id {
             versions.insert(i.clone());
-            id = crate::install::read_version(&state.paths, &i).ok().and_then(|v| v.inherits_from);
+            id = crate::install::read_version(&state.paths, &i)
+                .ok()
+                .and_then(|v| v.inherits_from);
         }
         // If any instance cannot be resolved we cannot know what it references:
         // refuse rather than risk deleting files it needs.
-        let v = crate::install::resolve_version(&state.paths, inst.version_id.as_deref().unwrap_or("")).map_err(|_| {
-            AppError::new("unsafe_cleanup", format!("实例“{}”的版本信息无法读取，为避免误删，暂不清理未引用文件", inst.name))
-        })?;
+        let v =
+            crate::install::resolve_version(&state.paths, inst.version_id.as_deref().unwrap_or(""))
+                .map_err(|_| {
+                    AppError::new(
+                        "unsafe_cleanup",
+                        format!(
+                            "实例“{}”的版本信息无法读取，为避免误删，暂不清理未引用文件",
+                            inst.name
+                        ),
+                    )
+                })?;
         for l in &v.libraries {
             for r in crate::meta::mojang::resolve_library(l, &env) {
                 libs.insert(state.paths.libraries_dir().join(&r.path));
@@ -625,7 +858,11 @@ pub async fn cache_stats(state: S<'_>) -> AppResult<CacheStats> {
         // Only count libraries when at least one instance is resolvable, to avoid
         // proposing to delete everything on a corrupt state.
         if !libs.is_empty() {
-            for e in walkdir::WalkDir::new(p.libraries_dir()).into_iter().filter_map(|e| e.ok()).filter(|e| e.file_type().is_file()) {
+            for e in walkdir::WalkDir::new(p.libraries_dir())
+                .into_iter()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_type().is_file())
+            {
                 if !libs.contains(e.path()) {
                     unref_libs += 1;
                     unref_bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
@@ -637,7 +874,8 @@ pub async fn cache_stats(state: S<'_>) -> AppResult<CacheStats> {
             assets_bytes: instance::dir_size(&p.assets_dir()),
             versions_bytes: instance::dir_size(&p.versions_dir()),
             runtimes_bytes: instance::dir_size(&p.runtimes_dir()),
-            temp_bytes: instance::dir_size(&p.tmp_dir()) + instance::dir_size(&p.cache_dir().join("installers")),
+            temp_bytes: instance::dir_size(&p.tmp_dir())
+                + instance::dir_size(&p.cache_dir().join("installers")),
             instances_bytes: instance::dir_size(&p.instances_dir()),
             unreferenced_versions: unref_versions,
             unreferenced_libraries: unref_libs,
@@ -652,7 +890,10 @@ pub async fn cache_stats(state: S<'_>) -> AppResult<CacheStats> {
 #[tauri::command]
 pub async fn clean_cache(state: S<'_>, unreferenced: bool) -> AppResult<u64> {
     if state.any_running() {
-        return Err(AppError::new("game_running", "有游戏正在运行，请退出后再清理缓存"));
+        return Err(AppError::new(
+            "game_running",
+            "有游戏正在运行，请退出后再清理缓存",
+        ));
     }
     if state.jobs.snapshots().iter().any(|j| j.state.is_active()) {
         return Err(AppError::new("busy", "有任务正在进行，请完成后再清理缓存"));
@@ -660,7 +901,8 @@ pub async fn clean_cache(state: S<'_>, unreferenced: bool) -> AppResult<u64> {
     let st = state.inner().clone();
     tokio::task::spawn_blocking(move || {
         let p = &st.paths;
-        let mut freed = instance::dir_size(&p.tmp_dir()) + instance::dir_size(&p.cache_dir().join("installers"));
+        let mut freed = instance::dir_size(&p.tmp_dir())
+            + instance::dir_size(&p.cache_dir().join("installers"));
         let _ = std::fs::remove_dir_all(p.tmp_dir());
         let _ = std::fs::remove_dir_all(p.cache_dir().join("installers"));
         std::fs::create_dir_all(p.tmp_dir())?;
@@ -675,7 +917,11 @@ pub async fn clean_cache(state: S<'_>, unreferenced: bool) -> AppResult<u64> {
                 }
             }
             if !libs.is_empty() {
-                for e in walkdir::WalkDir::new(p.libraries_dir()).into_iter().filter_map(|e| e.ok()).filter(|e| e.file_type().is_file()) {
+                for e in walkdir::WalkDir::new(p.libraries_dir())
+                    .into_iter()
+                    .filter_map(|e| e.ok())
+                    .filter(|e| e.file_type().is_file())
+                {
                     if !libs.contains(e.path()) {
                         freed += e.metadata().map(|m| m.len()).unwrap_or(0);
                         let _ = std::fs::remove_file(e.path());

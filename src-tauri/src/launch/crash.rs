@@ -68,8 +68,14 @@ pub fn analyze(text: &str) -> Vec<Finding> {
         if !evidence.is_empty() {
             let mut title = rule.title.to_string();
             if rule.id == "class_version" {
-                let ver = Regex::new(r"class file version (\d+)").expect("regex");
-                if let Some(c) = ver.captures(text).and_then(|c| c.get(1)).and_then(|m| m.as_str().parse::<u32>().ok()) {
+                static VER: OnceLock<Regex> = OnceLock::new();
+                let ver =
+                    VER.get_or_init(|| Regex::new(r"class file version (\d+)").expect("regex"));
+                if let Some(c) = ver
+                    .captures(text)
+                    .and_then(|c| c.get(1))
+                    .and_then(|m| m.as_str().parse::<u32>().ok())
+                {
                     title = format!("{}（需要 Java {}）", rule.title, c.saturating_sub(44));
                 }
             }

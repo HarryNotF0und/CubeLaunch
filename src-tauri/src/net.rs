@@ -7,7 +7,11 @@ use serde::de::DeserializeOwned;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-pub const USER_AGENT: &str = concat!("CubeLaunch/", env!("CARGO_PKG_VERSION"), " (github.com/HarryNotF0und/CubeLaunch)");
+pub const USER_AGENT: &str = concat!(
+    "CubeLaunch/",
+    env!("CARGO_PKG_VERSION"),
+    " (github.com/HarryNotF0und/CubeLaunch)"
+);
 
 pub fn build_client(proxy: &ProxySettings) -> AppResult<reqwest::Client> {
     let mut b = reqwest::Client::builder()
@@ -25,7 +29,8 @@ pub fn build_client(proxy: &ProxySettings) -> AppResult<reqwest::Client> {
         }
         _ => {} // system proxy via env vars (reqwest default)
     }
-    b.build().map_err(|e| AppError::new("internal", "无法创建网络客户端").with_detail(e))
+    b.build()
+        .map_err(|e| AppError::new("internal", "无法创建网络客户端").with_detail(e))
 }
 
 /// Candidate URLs for a file download, in order of preference. With a mirror
@@ -33,10 +38,10 @@ pub fn build_client(proxy: &ProxySettings) -> AppResult<reqwest::Client> {
 /// expected hash is always the official one, so a bad mirror cannot inject files.
 pub fn candidate_urls(url: &str, dl: &DownloadSettings) -> Vec<String> {
     let mut v = Vec::with_capacity(2);
-    if dl.mirror == "bmclapi" {
-        if let Some(m) = bmclapi(url) {
-            v.push(m);
-        }
+    if dl.mirror == "bmclapi"
+        && let Some(m) = bmclapi(url)
+    {
+        v.push(m);
     }
     v.push(url.to_string());
     v
@@ -48,10 +53,16 @@ fn bmclapi(url: &str) -> Option<String> {
         ("https://piston-data.mojang.com", BASE.to_string()),
         ("https://launcher.mojang.com", BASE.to_string()),
         ("https://libraries.minecraft.net", format!("{BASE}/maven")),
-        ("https://resources.download.minecraft.net", format!("{BASE}/assets")),
+        (
+            "https://resources.download.minecraft.net",
+            format!("{BASE}/assets"),
+        ),
         ("https://maven.minecraftforge.net", format!("{BASE}/maven")),
         ("https://maven.fabricmc.net", format!("{BASE}/maven")),
-        ("https://maven.neoforged.net/releases", format!("{BASE}/maven")),
+        (
+            "https://maven.neoforged.net/releases",
+            format!("{BASE}/maven"),
+        ),
     ];
     for (from, to) in map {
         if let Some(rest) = url.strip_prefix(from) {
@@ -78,12 +89,11 @@ pub async fn cached_json<T: DeserializeOwned>(
             .and_then(|m| SystemTime::now().duration_since(m).ok())
             .map(|age| age < ttl)
             .unwrap_or(false);
-        if fresh {
-            if let Ok(bytes) = std::fs::read(&file) {
-                if let Ok(v) = serde_json::from_slice(&bytes) {
-                    return Ok(v);
-                }
-            }
+        if fresh
+            && let Ok(bytes) = std::fs::read(&file)
+            && let Ok(v) = serde_json::from_slice(&bytes)
+        {
+            return Ok(v);
         }
     }
     match fetch_bytes(client, url).await {
@@ -97,11 +107,11 @@ pub async fn cached_json<T: DeserializeOwned>(
             Ok(v)
         }
         Err(e) => {
-            if let Ok(bytes) = std::fs::read(&file) {
-                if let Ok(v) = serde_json::from_slice(&bytes) {
-                    tracing::warn!("using stale cache for {key}: {e}");
-                    return Ok(v);
-                }
+            if let Ok(bytes) = std::fs::read(&file)
+                && let Ok(v) = serde_json::from_slice(&bytes)
+            {
+                tracing::warn!("using stale cache for {key}: {e}");
+                return Ok(v);
             }
             Err(e)
         }
@@ -112,20 +122,29 @@ pub async fn fetch_bytes(client: &reqwest::Client, url: &str) -> AppResult<Vec<u
     let resp = client.get(url).send().await?;
     let status = resp.status();
     if !status.is_success() {
-        return Err(AppError::new("network", format!("服务器返回 HTTP {}", status.as_u16())).with_detail(url));
+        return Err(
+            AppError::new("network", format!("服务器返回 HTTP {}", status.as_u16()))
+                .with_detail(url),
+        );
     }
     Ok(resp.bytes().await?.to_vec())
 }
 
 pub async fn fetch_json<T: DeserializeOwned>(client: &reqwest::Client, url: &str) -> AppResult<T> {
     let b = fetch_bytes(client, url).await?;
-    serde_json::from_slice(&b).map_err(|e| AppError::new("parse", "服务器返回的数据格式无法解析").with_detail(format!("{url}: {e}")))
+    serde_json::from_slice(&b).map_err(|e| {
+        AppError::new("parse", "服务器返回的数据格式无法解析").with_detail(format!("{url}: {e}"))
+    })
 }
 
 /// Accept only https URLs (plus http for localhost in tests) for third-party metadata.
 pub fn is_safe_download_url(u: &str) -> bool {
     match url::Url::parse(u) {
-        Ok(p) => p.scheme() == "https" || (p.scheme() == "http" && matches!(p.host_str(), Some("127.0.0.1") | Some("localhost"))),
+        Ok(p) => {
+            p.scheme() == "https"
+                || (p.scheme() == "http"
+                    && matches!(p.host_str(), Some("127.0.0.1") | Some("localhost")))
+        }
         Err(_) => false,
     }
 }

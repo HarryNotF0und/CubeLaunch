@@ -101,13 +101,22 @@ pub async fn list_versions(state: S<'_>, force: bool) -> AppResult<VersionList> 
         versions: m
             .versions
             .into_iter()
-            .map(|v| VersionEntry { installed: state.paths.version_jar(&v.id).exists(), id: v.id, kind: v.kind, release_time: v.release_time })
+            .map(|v| VersionEntry {
+                installed: state.paths.version_jar(&v.id).exists(),
+                id: v.id,
+                kind: v.kind,
+                release_time: v.release_time,
+            })
             .collect(),
     })
 }
 
 #[tauri::command]
-pub async fn loader_versions(state: S<'_>, loader: String, mc: String) -> AppResult<Vec<LoaderVersion>> {
+pub async fn loader_versions(
+    state: S<'_>,
+    loader: String,
+    mc: String,
+) -> AppResult<Vec<LoaderVersion>> {
     loaders::versions_for(&state.client(), &state.paths.meta_cache_dir(), &loader, &mc).await
 }
 
@@ -124,8 +133,17 @@ pub fn get_instance(state: S, id: String) -> AppResult<Instance> {
 }
 
 pub fn submit_install(state: &Arc<AppState>, inst: &Instance, verify: bool) -> AppResult<String> {
-    let title = if verify { format!("修复 {}", inst.name) } else { format!("安装 {}", inst.name) };
-    state.jobs.submit("install_instance", &title, Some(&inst.id), json!({"instanceId": inst.id, "verify": verify}))
+    let title = if verify {
+        format!("修复 {}", inst.name)
+    } else {
+        format!("安装 {}", inst.name)
+    };
+    state.jobs.submit(
+        "install_instance",
+        &title,
+        Some(&inst.id),
+        json!({"instanceId": inst.id, "verify": verify}),
+    )
 }
 
 #[tauri::command]
@@ -144,7 +162,11 @@ pub fn update_instance(state: S, id: String, patch: InstancePatch) -> AppResult<
 }
 
 #[tauri::command]
-pub async fn set_instance_icon(state: S<'_>, id: String, path: Option<String>) -> AppResult<Instance> {
+pub async fn set_instance_icon(
+    state: S<'_>,
+    id: String,
+    path: Option<String>,
+) -> AppResult<Instance> {
     let inst = instance::get(&state.db, &id)?;
     let dest = state.paths.instance_dir(&inst.dir_name).join("icon.png");
     let icon = match path {
@@ -161,7 +183,14 @@ pub async fn set_instance_icon(state: S<'_>, id: String, path: Option<String>) -
             String::new()
         }
     };
-    instance::update(&state.db, &id, &InstancePatch { icon: Some(icon), ..Default::default() })
+    instance::update(
+        &state.db,
+        &id,
+        &InstancePatch {
+            icon: Some(icon),
+            ..Default::default()
+        },
+    )
 }
 
 #[tauri::command]
@@ -170,7 +199,10 @@ pub fn instance_icon_data(state: S, id: String) -> AppResult<Option<String>> {
     let inst = instance::get(&state.db, &id)?;
     let p = state.paths.instance_dir(&inst.dir_name).join("icon.png");
     match std::fs::read(&p) {
-        Ok(b) => Ok(Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(b)))),
+        Ok(b) => Ok(Some(format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(b)
+        ))),
         Err(_) => Ok(None),
     }
 }
@@ -202,7 +234,9 @@ pub fn instance_path(state: S, id: String, sub: Option<String>) -> AppResult<Str
     let inst = instance::get(&state.db, &id)?;
     let base = state.paths.game_dir(&inst.dir_name);
     let p = match sub.filter(|s| !s.is_empty()) {
-        Some(s) => crate::paths::safe_join(&base, &s).ok_or_else(|| AppError::invalid("路径无效"))?,
+        Some(s) => {
+            crate::paths::safe_join(&base, &s).ok_or_else(|| AppError::invalid("路径无效"))?
+        }
         None => base,
     };
     std::fs::create_dir_all(&p)?;
@@ -219,7 +253,12 @@ pub fn repair_instance(state: S, id: String) -> AppResult<String> {
 /// Change (or remove) the main loader. Configs are backed up first; the change is
 /// rolled back in the database if the reinstall job cannot be submitted.
 #[tauri::command]
-pub fn change_loader(state: S, id: String, loader: String, loader_version: Option<String>) -> AppResult<String> {
+pub fn change_loader(
+    state: S,
+    id: String,
+    loader: String,
+    loader_version: Option<String>,
+) -> AppResult<String> {
     let inst = instance::get(&state.db, &id)?;
     state.ensure_not_running(&id)?;
     state.ensure_no_active_job(&id)?;
@@ -228,8 +267,13 @@ pub fn change_loader(state: S, id: String, loader: String, loader_version: Optio
         return Err(AppError::invalid("请选择加载器版本"));
     }
     let game = state.paths.game_dir(&inst.dir_name);
-    let backup = state.paths.backups_dir(&inst.dir_name).join(format!("loader-change__{}.zip", chrono::Local::now().format("%Y%m%d-%H%M%S")));
-    crate::archive::zip_dir(&game, &backup, &|rel| rel.starts_with("config") || rel.starts_with("mods") || rel == "options.txt")?;
+    let backup = state.paths.backups_dir(&inst.dir_name).join(format!(
+        "loader-change__{}.zip",
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    ));
+    crate::archive::zip_dir(&game, &backup, &|rel| {
+        rel.starts_with("config") || rel.starts_with("mods") || rel == "options.txt"
+    })?;
     instance::set_loader(&state.db, &id, &loader, loader_version.as_deref())?;
     match submit_install(&state, &instance::get(&state.db, &id)?, false) {
         Ok(j) => Ok(j),
@@ -282,7 +326,12 @@ pub async fn probe_java(path: String) -> AppResult<JavaInstall> {
 #[tauri::command]
 pub fn install_java(state: S, major: u32) -> AppResult<String> {
     let comp = install::component_for_major(major);
-    state.jobs.submit("install_java", &format!("下载 Java {major}"), None, json!({"component": comp}))
+    state.jobs.submit(
+        "install_java",
+        &format!("下载 Java {major}"),
+        None,
+        json!({"component": comp}),
+    )
 }
 
 #[tauri::command]
@@ -291,7 +340,9 @@ pub fn memory_info(state: S, instance_id: Option<String>) -> AppResult<java::Mem
     let (modded, mods) = match instance_id {
         Some(id) => {
             let i = instance::get(&state.db, &id)?;
-            let n = std::fs::read_dir(state.paths.game_dir(&i.dir_name).join("mods")).map(|r| r.count()).unwrap_or(0);
+            let n = std::fs::read_dir(state.paths.game_dir(&i.dir_name).join("mods"))
+                .map(|r| r.count())
+                .unwrap_or(0);
             (i.loader != "vanilla", n)
         }
         None => (false, 0),
@@ -347,7 +398,11 @@ pub async fn msa_login_start(state: S<'_>) -> AppResult<auth::DeviceCode> {
     let cid = st.settings().msa_client_id;
     let dc = auth::start_device_code(&st.client(), &cid).await?;
     let token = CancellationToken::new();
-    if let Some(old) = login_cancel().lock().unwrap_or_else(|e| e.into_inner()).replace(token.clone()) {
+    if let Some(old) = login_cancel()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(token.clone())
+    {
         old.cancel();
     }
     let dc2 = dc.clone();
@@ -370,7 +425,11 @@ pub async fn msa_login_start(state: S<'_>) -> AppResult<auth::DeviceCode> {
 
 #[tauri::command]
 pub fn msa_login_cancel() {
-    if let Some(t) = login_cancel().lock().unwrap_or_else(|e| e.into_inner()).take() {
+    if let Some(t) = login_cancel()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    {
         t.cancel();
     }
 }
@@ -387,7 +446,13 @@ pub async fn preflight(state: S<'_>, id: String) -> AppResult<launch::PreflightR
             paths: state.paths.clone(),
             instance_dir_name: p.inst.dir_name,
             java_path: p.java.path.clone().into(),
-            auth: launch::args::AuthInfo { name: "<player>".into(), uuid: "<uuid>".into(), access_token: "<token>".into(), xuid: String::new(), user_type: "msa".into() },
+            auth: launch::args::AuthInfo {
+                name: "<player>".into(),
+                uuid: "<uuid>".into(),
+                access_token: "<token>".into(),
+                xuid: String::new(),
+                user_type: "msa".into(),
+            },
             max_mb: p.max_mb,
             min_mb: p.min_mb,
             width: p.eff.window.width,
@@ -423,7 +488,13 @@ pub fn kill_game(state: S, id: String) -> AppResult<()> {
 
 #[tauri::command]
 pub fn running_games(state: S) -> Vec<RunningGame> {
-    state.running.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect()
+    state
+        .running
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .cloned()
+        .collect()
 }
 
 #[tauri::command]
@@ -451,8 +522,17 @@ pub fn list_log_files(state: S, id: String) -> AppResult<Vec<LogFile>> {
                 if !m.is_file() {
                     continue;
                 }
-                let modified = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
-                out.push(LogFile { rel_path: format!("{sub}/{}", e.file_name().to_string_lossy()), size_bytes: m.len(), modified });
+                let modified = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                out.push(LogFile {
+                    rel_path: format!("{sub}/{}", e.file_name().to_string_lossy()),
+                    size_bytes: m.len(),
+                    modified,
+                });
             }
         }
     }
@@ -467,7 +547,8 @@ pub fn read_log_file(state: S, id: String, rel_path: String) -> AppResult<String
     if !(rel_path.starts_with("logs/") || rel_path.starts_with("crash-reports/")) {
         return Err(AppError::invalid("只能读取日志或崩溃报告"));
     }
-    let p = crate::paths::safe_join(&game, &rel_path).ok_or_else(|| AppError::invalid("路径无效"))?;
+    let p =
+        crate::paths::safe_join(&game, &rel_path).ok_or_else(|| AppError::invalid("路径无效"))?;
     let bytes = if rel_path.ends_with(".gz") {
         return Err(AppError::invalid("压缩日志请在文件夹中查看"));
     } else {
@@ -550,9 +631,11 @@ pub async fn backup_world(state: S<'_>, id: String, world: String) -> AppResult<
 pub async fn restore_backup(state: S<'_>, id: String, file: String) -> AppResult<()> {
     state.ensure_not_running(&id)?;
     let st = state.inner().clone();
-    tokio::task::spawn_blocking(move || backups::restore(&st.paths, &instance::get(&st.db, &id)?, &file))
-        .await
-        .map_err(|e| AppError::new("internal", "恢复失败").with_detail(e))?
+    tokio::task::spawn_blocking(move || {
+        backups::restore(&st.paths, &instance::get(&st.db, &id)?, &file)
+    })
+    .await
+    .map_err(|e| AppError::new("internal", "恢复失败").with_detail(e))?
 }
 
 #[tauri::command]
@@ -574,21 +657,41 @@ pub struct Server {
 #[tauri::command]
 pub fn list_servers(state: S) -> AppResult<Vec<Server>> {
     let conn = state.db.conn();
-    let mut st = conn.prepare("SELECT id,instance_id,name,address FROM servers ORDER BY created_at DESC")?;
+    let mut st =
+        conn.prepare("SELECT id,instance_id,name,address FROM servers ORDER BY created_at DESC")?;
     let v = st
-        .query_map([], |r| Ok(Server { id: r.get(0)?, instance_id: r.get(1)?, name: r.get(2)?, address: r.get(3)? }))?
+        .query_map([], |r| {
+            Ok(Server {
+                id: r.get(0)?,
+                instance_id: r.get(1)?,
+                name: r.get(2)?,
+                address: r.get(3)?,
+            })
+        })?
         .collect::<Result<_, _>>()?;
     Ok(v)
 }
 
 #[tauri::command]
-pub fn add_server(state: S, name: String, address: String, instance_id: Option<String>) -> AppResult<()> {
+pub fn add_server(
+    state: S,
+    name: String,
+    address: String,
+    instance_id: Option<String>,
+) -> AppResult<()> {
     let address = address.trim();
-    let re = regex::Regex::new(r"^(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.\-_]+)(:\d{1,5})?$").expect("regex");
+    let re =
+        regex::Regex::new(r"^(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.\-_]+)(:\d{1,5})?$").expect("regex");
     if !re.is_match(address) {
-        return Err(AppError::invalid("服务器地址格式无效，例如 mc.example.com:25565"));
+        return Err(AppError::invalid(
+            "服务器地址格式无效，例如 mc.example.com:25565",
+        ));
     }
-    let name = if name.trim().is_empty() { address.to_string() } else { name.trim().to_string() };
+    let name = if name.trim().is_empty() {
+        address.to_string()
+    } else {
+        name.trim().to_string()
+    };
     state.db.conn().execute(
         "INSERT INTO servers(instance_id,name,address,created_at) VALUES(?1,?2,?3,?4)",
         rusqlite::params![instance_id, name, address, crate::db::now()],
@@ -598,7 +701,10 @@ pub fn add_server(state: S, name: String, address: String, instance_id: Option<S
 
 #[tauri::command]
 pub fn remove_server(state: S, id: i64) -> AppResult<()> {
-    state.db.conn().execute("DELETE FROM servers WHERE id=?1", [id])?;
+    state
+        .db
+        .conn()
+        .execute("DELETE FROM servers WHERE id=?1", [id])?;
     Ok(())
 }
 
@@ -625,8 +731,18 @@ pub fn list_screenshots(state: S, id: String) -> AppResult<Vec<Screenshot>> {
                 continue;
             }
             let Ok(m) = e.metadata() else { continue };
-            let modified = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
-            out.push(Screenshot { name: n, path: e.path().to_string_lossy().into(), size_bytes: m.len(), modified });
+            let modified = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            out.push(Screenshot {
+                name: n,
+                path: e.path().to_string_lossy().into(),
+                size_bytes: m.len(),
+                modified,
+            });
         }
     }
     out.sort_by(|a, b| b.modified.cmp(&a.modified));
@@ -639,6 +755,12 @@ pub fn delete_screenshot(state: S, id: String, name: String) -> AppResult<()> {
     if name.contains('/') || name.contains('\\') {
         return Err(AppError::invalid("文件名无效"));
     }
-    std::fs::remove_file(state.paths.game_dir(&inst.dir_name).join("screenshots").join(name))?;
+    std::fs::remove_file(
+        state
+            .paths
+            .game_dir(&inst.dir_name)
+            .join("screenshots")
+            .join(name),
+    )?;
     Ok(())
 }

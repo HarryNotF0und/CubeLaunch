@@ -16,7 +16,10 @@ pub struct MemorySettings {
 
 impl Default for MemorySettings {
     fn default() -> Self {
-        Self { max_mb: 4096, min_mb: None }
+        Self {
+            max_mb: 4096,
+            min_mb: None,
+        }
     }
 }
 
@@ -30,7 +33,11 @@ pub struct WindowSettings {
 
 impl Default for WindowSettings {
     fn default() -> Self {
-        Self { width: Some(1280), height: Some(720), fullscreen: false }
+        Self {
+            width: Some(1280),
+            height: Some(720),
+            fullscreen: false,
+        }
     }
 }
 
@@ -48,7 +55,12 @@ pub struct DownloadSettings {
 
 impl Default for DownloadSettings {
     fn default() -> Self {
-        Self { concurrency: 8, speed_limit_kbps: 0, retries: 4, mirror: "official".into() }
+        Self {
+            concurrency: 8,
+            speed_limit_kbps: 0,
+            retries: 4,
+            mirror: "official".into(),
+        }
     }
 }
 
@@ -63,7 +75,10 @@ pub struct ProxySettings {
 
 impl Default for ProxySettings {
     fn default() -> Self {
-        Self { mode: "system".into(), url: String::new() }
+        Self {
+            mode: "system".into(),
+            url: String::new(),
+        }
     }
 }
 
@@ -151,13 +166,20 @@ pub struct Effective {
 
 pub fn effective(g: &GlobalSettings, i: &InstanceSettings) -> Effective {
     Effective {
-        java_path: i.java_path.clone().filter(|s| !s.is_empty()).or_else(|| g.java_path.clone()),
+        java_path: i
+            .java_path
+            .clone()
+            .filter(|s| !s.is_empty())
+            .or_else(|| g.java_path.clone()),
         auto_memory: i.memory.is_none() && g.auto_memory,
         memory: i.memory.clone().unwrap_or_else(|| g.memory.clone()),
         jvm_args: i.jvm_args.clone().unwrap_or_else(|| g.jvm_args.clone()),
         game_args: i.game_args.clone().unwrap_or_else(|| g.game_args.clone()),
         window: i.window.clone().unwrap_or_else(|| g.window.clone()),
-        launcher_visibility: i.launcher_visibility.clone().unwrap_or_else(|| g.launcher_visibility.clone()),
+        launcher_visibility: i
+            .launcher_visibility
+            .clone()
+            .unwrap_or_else(|| g.launcher_visibility.clone()),
         restore_on_exit: g.restore_on_exit,
         backup_before_launch: i.backup_before_launch.unwrap_or(g.backup_before_launch),
         join_server: i.join_server.clone().filter(|s| !s.trim().is_empty()),
@@ -190,7 +212,8 @@ pub fn validate(s: &GlobalSettings) -> AppResult<()> {
         return Err(AppError::invalid("重试次数不能超过 10"));
     }
     if s.proxy.mode == "manual" {
-        let u = url::Url::parse(&s.proxy.url).map_err(|_| AppError::invalid("代理地址格式无效，例如 http://127.0.0.1:7890"))?;
+        let u = url::Url::parse(&s.proxy.url)
+            .map_err(|_| AppError::invalid("代理地址格式无效，例如 http://127.0.0.1:7890"))?;
         if !["http", "https", "socks5", "socks5h"].contains(&u.scheme()) {
             return Err(AppError::invalid("代理只支持 http、https、socks5"));
         }
@@ -224,13 +247,28 @@ pub fn validate_args(args: &str, jvm: bool) -> AppResult<()> {
     for p in &parts {
         if jvm {
             if p.starts_with("-Xmx") || p.starts_with("-Xms") {
-                return Err(AppError::invalid("请使用内存设置调整 -Xmx / -Xms，不要写在 JVM 参数里"));
+                return Err(AppError::invalid(
+                    "请使用内存设置调整 -Xmx / -Xms，不要写在 JVM 参数里",
+                ));
             }
             if p == "-cp" || p == "-classpath" || p.starts_with("-Djava.library.path") {
-                return Err(AppError::invalid(format!("JVM 参数 {p} 由启动器管理，不能手动设置")));
+                return Err(AppError::invalid(format!(
+                    "JVM 参数 {p} 由启动器管理，不能手动设置"
+                )));
             }
-        } else if ["--gameDir", "--assetsDir", "--accessToken", "--uuid", "--username", "--version"].contains(&p.as_str()) {
-            return Err(AppError::invalid(format!("游戏参数 {p} 由启动器管理，不能手动设置")));
+        } else if [
+            "--gameDir",
+            "--assetsDir",
+            "--accessToken",
+            "--uuid",
+            "--username",
+            "--version",
+        ]
+        .contains(&p.as_str())
+        {
+            return Err(AppError::invalid(format!(
+                "游戏参数 {p} 由启动器管理，不能手动设置"
+            )));
         }
     }
     Ok(())
@@ -247,7 +285,10 @@ mod tests {
         let e = effective(&g, &i);
         assert_eq!(e.memory.max_mb, 4096);
         assert!(e.auto_memory);
-        i.memory = Some(MemorySettings { max_mb: 6144, min_mb: Some(1024) });
+        i.memory = Some(MemorySettings {
+            max_mb: 6144,
+            min_mb: Some(1024),
+        });
         i.jvm_args = Some("-XX:+UseG1GC".into());
         let e = effective(&g, &i);
         assert_eq!(e.memory.max_mb, 6144);
@@ -260,9 +301,27 @@ mod tests {
 
     #[test]
     fn memory_validation() {
-        assert!(validate_memory(&MemorySettings { max_mb: 256, min_mb: None }).is_err());
-        assert!(validate_memory(&MemorySettings { max_mb: 2048, min_mb: Some(4096) }).is_err());
-        assert!(validate_memory(&MemorySettings { max_mb: 4096, min_mb: Some(1024) }).is_ok());
+        assert!(
+            validate_memory(&MemorySettings {
+                max_mb: 256,
+                min_mb: None
+            })
+            .is_err()
+        );
+        assert!(
+            validate_memory(&MemorySettings {
+                max_mb: 2048,
+                min_mb: Some(4096)
+            })
+            .is_err()
+        );
+        assert!(
+            validate_memory(&MemorySettings {
+                max_mb: 4096,
+                min_mb: Some(1024)
+            })
+            .is_ok()
+        );
     }
 
     #[test]
@@ -283,7 +342,8 @@ mod tests {
         save(&db, &s).unwrap();
         assert_eq!(load(&db).unwrap().theme, "dark");
         // older/newer json with missing + extra fields still loads
-        db.set_setting(KEY, r#"{"theme":"light","futureField":1}"#).unwrap();
+        db.set_setting(KEY, r#"{"theme":"light","futureField":1}"#)
+            .unwrap();
         let l = load(&db).unwrap();
         assert_eq!(l.theme, "light");
         assert_eq!(l.download.concurrency, 8);

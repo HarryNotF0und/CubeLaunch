@@ -2,16 +2,24 @@
 //! version + optional loader. Many instances may share one Minecraft version; only
 //! read-only files (versions, libraries, assets, runtimes) are shared.
 
-use crate::db::{now, Db};
+use crate::db::{Db, now};
 use crate::error::{AppError, AppResult};
-use crate::paths::{sanitize_dir_name, Paths};
+use crate::paths::{Paths, sanitize_dir_name};
 use crate::settings::InstanceSettings;
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// Directories created inside every game dir.
-pub const GAME_SUBDIRS: &[&str] = &["mods", "config", "saves", "resourcepacks", "shaderpacks", "screenshots", "logs"];
+pub const GAME_SUBDIRS: &[&str] = &[
+    "mods",
+    "config",
+    "saves",
+    "resourcepacks",
+    "shaderpacks",
+    "screenshots",
+    "logs",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -73,9 +81,13 @@ pub fn list(db: &Db) -> AppResult<Vec<Instance>> {
 
 pub fn get(db: &Db, id: &str) -> AppResult<Instance> {
     let conn = db.conn();
-    conn.query_row(&format!("SELECT {COLS} FROM instances WHERE id=?1"), [id], from_row)
-        .optional()?
-        .ok_or_else(|| AppError::not_found("实例不存在或已被删除"))
+    conn.query_row(
+        &format!("SELECT {COLS} FROM instances WHERE id=?1"),
+        [id],
+        from_row,
+    )
+    .optional()?
+    .ok_or_else(|| AppError::not_found("实例不存在或已被删除"))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -106,9 +118,17 @@ fn unique_dir_name(db: &Db, paths: &Paths, name: &str) -> AppResult<String> {
     let base = sanitize_dir_name(name);
     let conn = db.conn();
     for i in 0..1000 {
-        let cand = if i == 0 { base.clone() } else { format!("{base} ({i})") };
+        let cand = if i == 0 {
+            base.clone()
+        } else {
+            format!("{base} ({i})")
+        };
         let taken: bool = conn
-            .query_row("SELECT 1 FROM instances WHERE dir_name=?1 COLLATE NOCASE", [&cand], |_| Ok(true))
+            .query_row(
+                "SELECT 1 FROM instances WHERE dir_name=?1 COLLATE NOCASE",
+                [&cand],
+                |_| Ok(true),
+            )
             .optional()?
             .unwrap_or(false);
         if !taken && !paths.instance_dir(&cand).exists() {
@@ -141,7 +161,11 @@ pub fn create(db: &Db, paths: &Paths, n: &NewInstance) -> AppResult<Instance> {
         dir_name,
         mc_version: n.mc_version.clone(),
         loader: n.loader.clone(),
-        loader_version: if n.loader == "vanilla" { None } else { n.loader_version.clone() },
+        loader_version: if n.loader == "vanilla" {
+            None
+        } else {
+            n.loader_version.clone()
+        },
         optifine: None,
         version_id: None,
         group: n.group.clone().filter(|g| !g.trim().is_empty()),
@@ -230,10 +254,21 @@ pub fn update(db: &Db, id: &str, p: &InstancePatch) -> AppResult<Instance> {
     Ok(inst)
 }
 
-pub fn set_install_state(db: &Db, id: &str, state: &str, version_id: Option<&str>) -> AppResult<()> {
+pub fn set_install_state(
+    db: &Db,
+    id: &str,
+    state: &str,
+    version_id: Option<&str>,
+) -> AppResult<()> {
     match version_id {
-        Some(v) => db.conn().execute("UPDATE instances SET install_state=?2, version_id=?3 WHERE id=?1", params![id, state, v])?,
-        None => db.conn().execute("UPDATE instances SET install_state=?2 WHERE id=?1", params![id, state])?,
+        Some(v) => db.conn().execute(
+            "UPDATE instances SET install_state=?2, version_id=?3 WHERE id=?1",
+            params![id, state, v],
+        )?,
+        None => db.conn().execute(
+            "UPDATE instances SET install_state=?2 WHERE id=?1",
+            params![id, state],
+        )?,
     };
     Ok(())
 }
@@ -248,11 +283,20 @@ pub fn set_loader(db: &Db, id: &str, loader: &str, loader_version: Option<&str>)
 }
 
 pub fn set_optifine(db: &Db, id: &str, edition: Option<&str>) -> AppResult<()> {
-    db.conn().execute("UPDATE instances SET optifine=?2 WHERE id=?1", params![id, edition])?;
+    db.conn().execute(
+        "UPDATE instances SET optifine=?2 WHERE id=?1",
+        params![id, edition],
+    )?;
     Ok(())
 }
 
-pub fn record_play(db: &Db, id: &str, started: i64, ended: i64, exit_code: Option<i32>) -> AppResult<()> {
+pub fn record_play(
+    db: &Db,
+    id: &str,
+    started: i64,
+    ended: i64,
+    exit_code: Option<i32>,
+) -> AppResult<()> {
     let conn = db.conn();
     conn.execute(
         "UPDATE instances SET last_played=?2, play_time_secs=play_time_secs+?3 WHERE id=?1",
@@ -296,7 +340,9 @@ pub fn copy(db: &Db, paths: &Paths, id: &str, o: &CopyOptions) -> AppResult<Inst
     let from = paths.game_dir(&src.dir_name);
     let to = paths.game_dir(&dir_name);
     // copy into a staging dir then rename, so a failed copy leaves nothing behind
-    let staging = paths.instances_dir().join(format!(".copy-{}", uuid::Uuid::new_v4().simple()));
+    let staging = paths
+        .instances_dir()
+        .join(format!(".copy-{}", uuid::Uuid::new_v4().simple()));
     let result = (|| -> AppResult<()> {
         let staging_game = staging.join("minecraft");
         copy_tree(&from, &staging_game, &|rel| !is_excluded(rel, o))?;
@@ -338,8 +384,13 @@ pub fn copy(db: &Db, paths: &Paths, id: &str, o: &CopyOptions) -> AppResult<Inst
 pub fn copy_tree(from: &Path, to: &Path, filter: &dyn Fn(&str) -> bool) -> AppResult<u64> {
     let mut n = 0;
     std::fs::create_dir_all(to)?;
-    for entry in walkdir::WalkDir::new(from).into_iter().filter_map(|e| e.ok()) {
-        let Ok(rel) = entry.path().strip_prefix(from) else { continue };
+    for entry in walkdir::WalkDir::new(from)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
+        let Ok(rel) = entry.path().strip_prefix(from) else {
+            continue;
+        };
         let rel_s = rel.to_string_lossy().replace('\\', "/");
         if rel_s.is_empty() || !filter(&rel_s) {
             continue;
@@ -380,7 +431,9 @@ pub fn dir_size(p: &Path) -> u64 {
 }
 
 fn count_entries(p: &Path) -> usize {
-    std::fs::read_dir(p).map(|r| r.filter_map(|e| e.ok()).count()).unwrap_or(0)
+    std::fs::read_dir(p)
+        .map(|r| r.filter_map(|e| e.ok()).count())
+        .unwrap_or(0)
 }
 
 pub fn delete_preview(db: &Db, paths: &Paths, id: &str) -> AppResult<DeletePreview> {
@@ -414,16 +467,22 @@ pub fn delete(db: &Db, paths: &Paths, id: &str) -> AppResult<()> {
             tracing::warn!("leftover trash dir {}: {e}", trash.display());
         }
     }
-    db.conn().execute("DELETE FROM instances WHERE id=?1", [id])?;
+    db.conn()
+        .execute("DELETE FROM instances WHERE id=?1", [id])?;
     Ok(())
 }
 
 pub fn ensure_inside(path: &Path, base: &Path) -> AppResult<()> {
-    let ok = path.starts_with(base) && path != base && path.components().count() > base.components().count();
+    let ok = path.starts_with(base)
+        && path != base
+        && path.components().count() > base.components().count();
     if ok {
         Ok(())
     } else {
-        Err(AppError::new("internal", "拒绝操作：目标路径不在预期目录内").with_detail(path.display()))
+        Err(
+            AppError::new("internal", "拒绝操作：目标路径不在预期目录内")
+                .with_detail(path.display()),
+        )
     }
 }
 
@@ -455,7 +514,14 @@ mod tests {
     }
 
     fn new(name: &str) -> NewInstance {
-        NewInstance { name: name.into(), mc_version: "1.21.1".into(), loader: "fabric".into(), loader_version: Some("0.16.0".into()), group: None, icon: None }
+        NewInstance {
+            name: name.into(),
+            mc_version: "1.21.1".into(),
+            loader: "fabric".into(),
+            loader_version: Some("0.16.0".into()),
+            group: None,
+            icon: None,
+        }
     }
 
     #[test]
@@ -489,7 +555,18 @@ mod tests {
         let shared_lib = paths.libraries_dir().join("x.jar");
         std::fs::write(&shared_lib, b"lib").unwrap();
 
-        let c = copy(&db, &paths, &a.id, &CopyOptions { name: "C".into(), include_saves: false, include_screenshots: false, include_logs: false }).unwrap();
+        let c = copy(
+            &db,
+            &paths,
+            &a.id,
+            &CopyOptions {
+                name: "C".into(),
+                include_saves: false,
+                include_screenshots: false,
+                include_logs: false,
+            },
+        )
+        .unwrap();
         let gc = paths.game_dir(&c.dir_name);
         assert!(gc.join("mods/m.jar").exists());
         assert!(!gc.join("saves/W").exists());
@@ -513,14 +590,42 @@ mod tests {
     fn rename_group_favorite() {
         let (_d, db, paths) = setup();
         let a = create(&db, &paths, &new("A")).unwrap();
-        let u = update(&db, &a.id, &InstancePatch { name: Some("新名字".into()), group: Some("整合包".into()), favorite: Some(true), ..Default::default() }).unwrap();
+        let u = update(
+            &db,
+            &a.id,
+            &InstancePatch {
+                name: Some("新名字".into()),
+                group: Some("整合包".into()),
+                favorite: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(u.name, "新名字");
         assert_eq!(u.dir_name, a.dir_name, "rename keeps the folder");
         assert_eq!(u.group.as_deref(), Some("整合包"));
         assert!(u.favorite);
-        let u = update(&db, &a.id, &InstancePatch { group: Some("".into()), ..Default::default() }).unwrap();
+        let u = update(
+            &db,
+            &a.id,
+            &InstancePatch {
+                group: Some("".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(u.group.is_none());
-        assert!(update(&db, &a.id, &InstancePatch { name: Some(" ".into()), ..Default::default() }).is_err());
+        assert!(
+            update(
+                &db,
+                &a.id,
+                &InstancePatch {
+                    name: Some(" ".into()),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
     }
 
     #[test]

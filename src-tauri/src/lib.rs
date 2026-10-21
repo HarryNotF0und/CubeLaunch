@@ -64,8 +64,13 @@ pub fn init_logging(paths: &paths::Paths) -> Option<tracing_appender::non_blocki
         .build(paths.logs_dir())
         .ok()?;
     let (nb, guard) = tracing_appender::non_blocking(appender);
-    let filter = tracing_subscriber::EnvFilter::try_from_env("CUBELAUNCH_LOG").unwrap_or_else(|_| "info".into());
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(RedactingWriter(nb)).try_init();
+    let filter = tracing_subscriber::EnvFilter::try_from_env("CUBELAUNCH_LOG")
+        .unwrap_or_else(|_| "info".into());
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(false)
+        .with_writer(RedactingWriter(nb))
+        .try_init();
     Some(guard)
 }
 
@@ -87,7 +92,11 @@ pub fn run() {
     let paths = paths::Paths::resolve();
     let _ = std::fs::create_dir_all(paths.logs_dir());
     let _guard = init_logging(&paths);
-    tracing::info!("CubeLaunch {} starting, data dir {}", env!("CARGO_PKG_VERSION"), paths.root.display());
+    tracing::info!(
+        "CubeLaunch {} starting, data dir {}",
+        env!("CARGO_PKG_VERSION"),
+        paths.root.display()
+    );
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -103,7 +112,9 @@ pub fn run() {
             let st = bootstrap(paths.clone()).map_err(|e| e.to_string())?;
             let _ = st.app.set(app.handle().clone());
             // screenshots are served through the asset protocol, scoped to the data dir
-            let _ = app.asset_protocol_scope().allow_directory(&st.paths.root, true);
+            let _ = app
+                .asset_protocol_scope()
+                .allow_directory(&st.paths.root, true);
             let handle = app.handle().clone();
             let jobs = st.jobs.clone();
             tauri::async_runtime::spawn(async move {

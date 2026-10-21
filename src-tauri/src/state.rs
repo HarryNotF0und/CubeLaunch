@@ -34,7 +34,9 @@ pub struct AppState {
 
 impl AppState {
     pub fn init(paths: Paths) -> AppResult<Arc<Self>> {
-        paths.ensure().map_err(|e| AppError::new("io", "无法创建数据目录").with_detail(e))?;
+        paths
+            .ensure()
+            .map_err(|e| AppError::new("io", "无法创建数据目录").with_detail(e))?;
         let db = Arc::new(Db::open(&paths.db_file())?);
         let s = settings::load(&db)?;
         let engine = Arc::new(Engine::new(s.download.clone(), &s.proxy)?);
@@ -54,7 +56,10 @@ impl AppState {
     }
 
     pub fn settings(&self) -> GlobalSettings {
-        self.settings.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn save_settings(&self, s: GlobalSettings) -> AppResult<()> {
@@ -69,37 +74,56 @@ impl AppState {
     }
 
     pub fn is_running(&self, instance_id: &str) -> bool {
-        self.running.lock().unwrap_or_else(|e| e.into_inner()).contains_key(instance_id)
+        self.running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(instance_id)
     }
 
     pub fn any_running(&self) -> bool {
-        !self.running.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+        !self
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
     }
 
     /// Guard for operations that modify an instance's files.
     pub fn ensure_not_running(&self, instance_id: &str) -> AppResult<()> {
         if self.is_running(instance_id) {
-            return Err(AppError::new("game_running", "游戏正在运行，请先退出游戏再进行此操作"));
+            return Err(AppError::new(
+                "game_running",
+                "游戏正在运行，请先退出游戏再进行此操作",
+            ));
         }
         Ok(())
     }
 
     pub fn ensure_no_active_job(&self, instance_id: &str) -> AppResult<()> {
         if let Some(j) = self.jobs.active_for_instance(instance_id) {
-            return Err(AppError::new("busy", format!("该实例有正在进行的任务：{}", j.title)));
+            return Err(AppError::new(
+                "busy",
+                format!("该实例有正在进行的任务：{}", j.title),
+            ));
         }
         Ok(())
     }
 
     /// Detected Java installations (cached; `refresh` re-scans).
     pub async fn java_list(&self, refresh: bool) -> Vec<JavaInstall> {
-        if !refresh {
-            if let Some(v) = self.java_cache.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-                return v;
-            }
+        if !refresh
+            && let Some(v) = self
+                .java_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        {
+            return v;
         }
         let paths = self.paths.clone();
-        let v = tokio::task::spawn_blocking(move || crate::java::detect_all(&paths)).await.unwrap_or_default();
+        let v = tokio::task::spawn_blocking(move || crate::java::detect_all(&paths))
+            .await
+            .unwrap_or_default();
         *self.java_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(v.clone());
         v
     }

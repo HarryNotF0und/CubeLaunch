@@ -6,10 +6,10 @@
 //! have approved that app for the Minecraft API (https://aka.ms/mce-reviewappid).
 //! Tokens are kept only in the OS credential store (`secrets`).
 
-use crate::db::{now, Db};
+use crate::db::{Db, now};
 use crate::error::{AppError, AppResult};
 use crate::secrets;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -62,13 +62,24 @@ pub fn list(db: &Db) -> AppResult<Vec<Account>> {
 
 pub fn get(db: &Db, id: &str) -> AppResult<Account> {
     db.conn()
-        .query_row(&format!("SELECT {COLS} FROM accounts WHERE id=?1"), [id], row)
+        .query_row(
+            &format!("SELECT {COLS} FROM accounts WHERE id=?1"),
+            [id],
+            row,
+        )
         .optional()?
         .ok_or_else(|| AppError::not_found("账户不存在"))
 }
 
 pub fn active(db: &Db) -> AppResult<Option<Account>> {
-    Ok(db.conn().query_row(&format!("SELECT {COLS} FROM accounts WHERE active=1 LIMIT 1"), [], row).optional()?)
+    Ok(db
+        .conn()
+        .query_row(
+            &format!("SELECT {COLS} FROM accounts WHERE active=1 LIMIT 1"),
+            [],
+            row,
+        )
+        .optional()?)
 }
 
 pub fn set_active(db: &Db, id: &str) -> AppResult<()> {
@@ -86,7 +97,9 @@ fn upsert(db: &Db, a: &Account) -> AppResult<()> {
          ON CONFLICT(id) DO UPDATE SET username=excluded.username, xuid=excluded.xuid, expires_at=excluded.expires_at"),
         params![a.id, a.kind, a.username, a.uuid, a.xuid, a.expires_at, a.active as i64, a.created_at],
     )?;
-    let n: i64 = conn.query_row("SELECT COUNT(*) FROM accounts WHERE active=1", [], |r| r.get(0))?;
+    let n: i64 = conn.query_row("SELECT COUNT(*) FROM accounts WHERE active=1", [], |r| {
+        r.get(0)
+    })?;
     if n == 0 {
         conn.execute("UPDATE accounts SET active=1 WHERE id=?1", [&a.id])?;
     }
@@ -110,11 +123,14 @@ pub fn remove(db: &Db, id: &str) -> AppResult<()> {
 // ---------------------------------------------------------------- offline
 
 pub fn validate_offline_name(name: &str) -> AppResult<()> {
-    let ok = (3..=16).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let ok = (3..=16).contains(&name.len())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if ok {
         Ok(())
     } else {
-        Err(AppError::invalid("离线用户名需为 3–16 位英文字母、数字或下划线"))
+        Err(AppError::invalid(
+            "离线用户名需为 3–16 位英文字母、数字或下划线",
+        ))
     }
 }
 
@@ -122,7 +138,10 @@ pub fn validate_offline_name(name: &str) -> AppResult<()> {
 pub fn offline_uuid(name: &str) -> String {
     // Java's `UUID.nameUUIDFromBytes` = MD5 of the raw bytes (no namespace), version 3.
     let digest = md5(format!("OfflinePlayer:{name}").as_bytes());
-    uuid::Builder::from_md5_bytes(digest).into_uuid().simple().to_string()
+    uuid::Builder::from_md5_bytes(digest)
+        .into_uuid()
+        .simple()
+        .to_string()
 }
 
 pub fn add_offline(db: &Db, name: &str) -> AppResult<Account> {
@@ -130,7 +149,11 @@ pub fn add_offline(db: &Db, name: &str) -> AppResult<Account> {
     let uuid = offline_uuid(name);
     let exists: Option<String> = db
         .conn()
-        .query_row("SELECT id FROM accounts WHERE kind='offline' AND username=?1", [name], |r| r.get(0))
+        .query_row(
+            "SELECT id FROM accounts WHERE kind='offline' AND username=?1",
+            [name],
+            |r| r.get(0),
+        )
         .optional()?;
     if let Some(id) = exists {
         return get(db, &id);
@@ -190,17 +213,30 @@ fn require_client_id(client_id: &str) -> AppResult<&str> {
         ));
     }
     if uuid::Uuid::parse_str(c).is_err() {
-        return Err(AppError::invalid("Microsoft 应用 ID 格式应为 GUID，例如 00000000-0000-0000-0000-000000000000"));
+        return Err(AppError::invalid(
+            "Microsoft 应用 ID 格式应为 GUID，例如 00000000-0000-0000-0000-000000000000",
+        ));
     }
     Ok(c)
 }
 
 pub async fn start_device_code(client: &reqwest::Client, client_id: &str) -> AppResult<DeviceCode> {
     let cid = require_client_id(client_id)?;
-    let resp = client.post(DEVICE_CODE_URL).form(&[("client_id", cid), ("scope", SCOPE)]).send().await?;
+    let resp = client
+        .post(DEVICE_CODE_URL)
+        .form(&[("client_id", cid), ("scope", SCOPE)])
+        .send()
+        .await?;
     if !resp.status().is_success() {
-        let e: OAuthErr = resp.json().await.unwrap_or(OAuthErr { error: "unknown".into(), error_description: String::new() });
-        return Err(AppError::new("msa", "Microsoft 拒绝了登录请求，请检查应用 ID 是否正确并允许个人账户登录").with_detail(format!("{}: {}", e.error, e.error_description)));
+        let e: OAuthErr = resp.json().await.unwrap_or(OAuthErr {
+            error: "unknown".into(),
+            error_description: String::new(),
+        });
+        return Err(AppError::new(
+            "msa",
+            "Microsoft 拒绝了登录请求，请检查应用 ID 是否正确并允许个人账户登录",
+        )
+        .with_detail(format!("{}: {}", e.error, e.error_description)));
     }
     Ok(resp.json().await?)
 }
@@ -221,7 +257,10 @@ pub async fn poll_device_code(
             _ = cancel.cancelled() => return Err(AppError::cancelled()),
         }
         if std::time::Instant::now() > deadline {
-            return Err(AppError::new("msa_expired", "登录代码已过期，请重新开始登录"));
+            return Err(AppError::new(
+                "msa_expired",
+                "登录代码已过期，请重新开始登录",
+            ));
         }
         let resp = client
             .post(TOKEN_URL)
@@ -236,30 +275,61 @@ pub async fn poll_device_code(
             let t: TokenResp = resp.json().await?;
             return Ok((t.access_token, t.refresh_token.unwrap_or_default()));
         }
-        let e: OAuthErr = resp.json().await.unwrap_or(OAuthErr { error: "unknown".into(), error_description: String::new() });
+        let e: OAuthErr = resp.json().await.unwrap_or(OAuthErr {
+            error: "unknown".into(),
+            error_description: String::new(),
+        });
         match e.error.as_str() {
             "authorization_pending" => {}
             "slow_down" => interval += 5,
-            "authorization_declined" => return Err(AppError::new("msa_declined", "你在浏览器中拒绝了授权")),
-            "expired_token" => return Err(AppError::new("msa_expired", "登录代码已过期，请重新开始登录")),
-            _ => return Err(AppError::new("msa", "Microsoft 登录失败").with_detail(format!("{}: {}", e.error, e.error_description))),
+            "authorization_declined" => {
+                return Err(AppError::new("msa_declined", "你在浏览器中拒绝了授权"));
+            }
+            "expired_token" => {
+                return Err(AppError::new(
+                    "msa_expired",
+                    "登录代码已过期，请重新开始登录",
+                ));
+            }
+            _ => {
+                return Err(AppError::new("msa", "Microsoft 登录失败")
+                    .with_detail(format!("{}: {}", e.error, e.error_description)));
+            }
         }
     }
 }
 
-async fn refresh_msa(client: &reqwest::Client, client_id: &str, refresh: &str) -> AppResult<(String, String)> {
+async fn refresh_msa(
+    client: &reqwest::Client,
+    client_id: &str,
+    refresh: &str,
+) -> AppResult<(String, String)> {
     let cid = require_client_id(client_id)?;
     let resp = client
         .post(TOKEN_URL)
-        .form(&[("grant_type", "refresh_token"), ("client_id", cid), ("refresh_token", refresh), ("scope", SCOPE)])
+        .form(&[
+            ("grant_type", "refresh_token"),
+            ("client_id", cid),
+            ("refresh_token", refresh),
+            ("scope", SCOPE),
+        ])
         .send()
         .await?;
     if !resp.status().is_success() {
-        let e: OAuthErr = resp.json().await.unwrap_or(OAuthErr { error: "unknown".into(), error_description: String::new() });
-        return Err(AppError::new("msa_relogin", "登录状态已失效，请重新登录该 Microsoft 账户").with_detail(format!("{}: {}", e.error, e.error_description)));
+        let e: OAuthErr = resp.json().await.unwrap_or(OAuthErr {
+            error: "unknown".into(),
+            error_description: String::new(),
+        });
+        return Err(
+            AppError::new("msa_relogin", "登录状态已失效，请重新登录该 Microsoft 账户")
+                .with_detail(format!("{}: {}", e.error, e.error_description)),
+        );
     }
     let t: TokenResp = resp.json().await?;
-    Ok((t.access_token, t.refresh_token.unwrap_or_else(|| refresh.to_string())))
+    Ok((
+        t.access_token,
+        t.refresh_token.unwrap_or_else(|| refresh.to_string()),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -302,7 +372,10 @@ pub fn xsts_error_message(code: u64) -> &'static str {
 }
 
 /// Exchange an MSA access token for a Minecraft session and verify ownership.
-async fn minecraft_login(client: &reqwest::Client, msa_access: &str) -> AppResult<(String, i64, McProfile, Option<String>)> {
+async fn minecraft_login(
+    client: &reqwest::Client,
+    msa_access: &str,
+) -> AppResult<(String, i64, McProfile, Option<String>)> {
     let xbl: XblResp = client
         .post(XBL_URL)
         .json(&json!({"Properties":{"AuthMethod":"RPS","SiteName":"user.auth.xboxlive.com","RpsTicket":format!("d={msa_access}")},"RelyingParty":"http://auth.xboxlive.com","TokenType":"JWT"}))
@@ -320,10 +393,21 @@ async fn minecraft_login(client: &reqwest::Client, msa_access: &str) -> AppResul
     if resp.status().as_u16() == 401 {
         let v: serde_json::Value = resp.json().await.unwrap_or_default();
         let code = v.get("XErr").and_then(|x| x.as_u64()).unwrap_or(0);
-        return Err(AppError::new("xsts", xsts_error_message(code)).with_detail(format!("XErr {code}")));
+        return Err(
+            AppError::new("xsts", xsts_error_message(code)).with_detail(format!("XErr {code}"))
+        );
     }
-    let xsts: XblResp = resp.error_for_status().map_err(|e| AppError::new("xsts", "Xbox 安全令牌获取失败").with_detail(e))?.json().await?;
-    let uhs = xsts.display_claims.xui.first().map(|x| x.uhs.clone()).unwrap_or_default();
+    let xsts: XblResp = resp
+        .error_for_status()
+        .map_err(|e| AppError::new("xsts", "Xbox 安全令牌获取失败").with_detail(e))?
+        .json()
+        .await?;
+    let uhs = xsts
+        .display_claims
+        .xui
+        .first()
+        .map(|x| x.uhs.clone())
+        .unwrap_or_default();
     let resp = client
         .post(MC_LOGIN_URL)
         .json(&json!({"identityToken": format!("XBL3.0 x={uhs};{}", xsts.token)}))
@@ -335,22 +419,52 @@ async fn minecraft_login(client: &reqwest::Client, msa_access: &str) -> AppResul
             "Minecraft 服务拒绝了该应用 ID：新注册的 Azure 应用需要先经 Mojang 审核批准才能使用 Minecraft 登录",
         ));
     }
-    let mc: McLogin = resp.error_for_status().map_err(|e| AppError::new("mc_login", "Minecraft 服务登录失败").with_detail(e))?.json().await?;
+    let mc: McLogin = resp
+        .error_for_status()
+        .map_err(|e| AppError::new("mc_login", "Minecraft 服务登录失败").with_detail(e))?
+        .json()
+        .await?;
 
-    let ent: serde_json::Value = client.get(MC_ENTITLEMENTS_URL).bearer_auth(&mc.access_token).send().await?.json().await.unwrap_or_default();
+    let ent: serde_json::Value = client
+        .get(MC_ENTITLEMENTS_URL)
+        .bearer_auth(&mc.access_token)
+        .send()
+        .await?
+        .json()
+        .await
+        .unwrap_or_default();
     let owns = ent
         .get("items")
         .and_then(|i| i.as_array())
-        .map(|a| a.iter().any(|x| matches!(x.get("name").and_then(|n| n.as_str()), Some("product_minecraft") | Some("game_minecraft"))))
+        .map(|a| {
+            a.iter().any(|x| {
+                matches!(
+                    x.get("name").and_then(|n| n.as_str()),
+                    Some("product_minecraft") | Some("game_minecraft")
+                )
+            })
+        })
         .unwrap_or(false);
-    let resp = client.get(MC_PROFILE_URL).bearer_auth(&mc.access_token).send().await?;
+    let resp = client
+        .get(MC_PROFILE_URL)
+        .bearer_auth(&mc.access_token)
+        .send()
+        .await?;
     if resp.status().as_u16() == 404 {
         return Err(AppError::new(
             "no_profile",
-            if owns { "该账户尚未创建 Minecraft 角色名，请先在 minecraft.net 设置角色名" } else { "该 Microsoft 账户没有购买 Minecraft Java 版" },
+            if owns {
+                "该账户尚未创建 Minecraft 角色名，请先在 minecraft.net 设置角色名"
+            } else {
+                "该 Microsoft 账户没有购买 Minecraft Java 版"
+            },
         ));
     }
-    let profile: McProfile = resp.error_for_status().map_err(|e| AppError::new("mc_profile", "获取 Minecraft 档案失败").with_detail(e))?.json().await?;
+    let profile: McProfile = resp
+        .error_for_status()
+        .map_err(|e| AppError::new("mc_profile", "获取 Minecraft 档案失败").with_detail(e))?
+        .json()
+        .await?;
     // Game Pass owners may have no store entitlement but do have a profile.
     let xuid = jwt_claim(&mc.access_token, "xuid");
     Ok((mc.access_token, mc.expires_in, profile, xuid))
@@ -359,16 +473,33 @@ async fn minecraft_login(client: &reqwest::Client, msa_access: &str) -> AppResul
 fn jwt_claim(jwt: &str, claim: &str) -> Option<String> {
     use base64::Engine;
     let payload = jwt.split('.').nth(1)?;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
     let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    v.get(claim).and_then(|x| x.as_str().map(String::from).or_else(|| x.as_u64().map(|n| n.to_string())))
+    v.get(claim).and_then(|x| {
+        x.as_str()
+            .map(String::from)
+            .or_else(|| x.as_u64().map(|n| n.to_string()))
+    })
 }
 
 /// Complete login after the device flow and persist the account.
-pub async fn finish_msa_login(db: &Db, client: &reqwest::Client, msa_access: &str, refresh: &str) -> AppResult<Account> {
+pub async fn finish_msa_login(
+    db: &Db,
+    client: &reqwest::Client,
+    msa_access: &str,
+    refresh: &str,
+) -> AppResult<Account> {
     let (mc_token, expires_in, profile, xuid) = minecraft_login(client, msa_access).await?;
-    let existing: Option<String> =
-        db.conn().query_row("SELECT id FROM accounts WHERE kind='msa' AND uuid=?1", [&profile.id], |r| r.get(0)).optional()?;
+    let existing: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT id FROM accounts WHERE kind='msa' AND uuid=?1",
+            [&profile.id],
+            |r| r.get(0),
+        )
+        .optional()?;
     let id = existing.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
     secrets::set(&format!("account:{id}:refresh"), refresh)?;
     secrets::set(&format!("account:{id}:mc"), &mc_token)?;
@@ -387,7 +518,12 @@ pub async fn finish_msa_login(db: &Db, client: &reqwest::Client, msa_access: &st
 }
 
 /// Refresh the Minecraft session of an MSA account.
-pub async fn refresh(db: &Db, client: &reqwest::Client, client_id: &str, id: &str) -> AppResult<Account> {
+pub async fn refresh(
+    db: &Db,
+    client: &reqwest::Client,
+    client_id: &str,
+    id: &str,
+) -> AppResult<Account> {
     let a = get(db, id)?;
     if a.kind != "msa" {
         return Ok(a);
@@ -399,7 +535,12 @@ pub async fn refresh(db: &Db, client: &reqwest::Client, client_id: &str, id: &st
 }
 
 /// Launch credentials; refreshes the MSA session when it expires within 10 minutes.
-pub async fn launch_auth(db: &Db, client: &reqwest::Client, client_id: &str, id: &str) -> AppResult<crate::launch::args::AuthInfo> {
+pub async fn launch_auth(
+    db: &Db,
+    client: &reqwest::Client,
+    client_id: &str,
+    id: &str,
+) -> AppResult<crate::launch::args::AuthInfo> {
     let mut a = get(db, id)?;
     if a.kind == "offline" {
         return Ok(crate::launch::args::AuthInfo {
@@ -414,7 +555,8 @@ pub async fn launch_auth(db: &Db, client: &reqwest::Client, client_id: &str, id:
     if a.expires_at.unwrap_or(0) < now() + 600 {
         a = refresh(db, client, client_id, id).await?;
     }
-    let token = secrets::get(&format!("account:{id}:mc"))?.ok_or_else(|| AppError::new("msa_relogin", "找不到登录令牌，请重新登录"))?;
+    let token = secrets::get(&format!("account:{id}:mc"))?
+        .ok_or_else(|| AppError::new("msa_relogin", "找不到登录令牌，请重新登录"))?;
     Ok(crate::launch::args::AuthInfo {
         name: a.username,
         uuid: a.uuid,
@@ -427,11 +569,15 @@ pub async fn launch_auth(db: &Db, client: &reqwest::Client, client_id: &str, id:
 // Minimal MD5 (RFC 1321) for Java-compatible offline UUIDs; avoids an extra crate.
 fn md5(input: &[u8]) -> [u8; 16] {
     const S: [u32; 64] = [
-        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 4,
-        11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5,
+        9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10,
+        15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
     ];
-    let k: Vec<u32> = (0..64).map(|i| ((i as f64 + 1.0).sin().abs() * 4294967296.0) as u32).collect();
-    let (mut a0, mut b0, mut c0, mut d0) = (0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32);
+    let k: Vec<u32> = (0..64)
+        .map(|i| ((i as f64 + 1.0).sin().abs() * 4294967296.0) as u32)
+        .collect();
+    let (mut a0, mut b0, mut c0, mut d0) =
+        (0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32);
     let mut msg = input.to_vec();
     let bit_len = (input.len() as u64).wrapping_mul(8);
     msg.push(0x80);
@@ -440,7 +586,10 @@ fn md5(input: &[u8]) -> [u8; 16] {
     }
     msg.extend_from_slice(&bit_len.to_le_bytes());
     for chunk in msg.chunks(64) {
-        let m: Vec<u32> = chunk.chunks(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect();
+        let m: Vec<u32> = chunk
+            .chunks(4)
+            .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+            .collect();
         let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
         for i in 0..64 {
             let (f, g) = match i {
@@ -475,7 +624,10 @@ mod tests {
     #[test]
     fn md5_known_vectors() {
         assert_eq!(hex::encode(md5(b"")), "d41d8cd98f00b204e9800998ecf8427e");
-        assert_eq!(hex::encode(md5(b"The quick brown fox jumps over the lazy dog")), "9e107d9d372bb6826bd81d3542a419d6");
+        assert_eq!(
+            hex::encode(md5(b"The quick brown fox jumps over the lazy dog")),
+            "9e107d9d372bb6826bd81d3542a419d6"
+        );
     }
 
     #[test]
@@ -497,12 +649,19 @@ mod tests {
         set_active(&db, &b.id).unwrap();
         assert_eq!(active(&db).unwrap().unwrap().id, b.id);
         remove(&db, &b.id).unwrap();
-        assert_eq!(active(&db).unwrap().unwrap().id, a.id, "falls back to remaining account");
+        assert_eq!(
+            active(&db).unwrap().unwrap().id,
+            a.id,
+            "falls back to remaining account"
+        );
     }
 
     #[test]
     fn client_id_required() {
-        assert_eq!(require_client_id("").unwrap_err().code, "msa_not_configured");
+        assert_eq!(
+            require_client_id("").unwrap_err().code,
+            "msa_not_configured"
+        );
         assert!(require_client_id("not-a-guid").is_err());
         assert!(require_client_id("00000000-0000-0000-0000-000000000000").is_ok());
     }
@@ -510,8 +669,12 @@ mod tests {
     #[test]
     fn jwt_claims() {
         use base64::Engine;
-        let p = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"{"xuid":"2535","x":1}"#);
-        assert_eq!(jwt_claim(&format!("h.{p}.s"), "xuid").as_deref(), Some("2535"));
+        let p =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"{"xuid":"2535","x":1}"#);
+        assert_eq!(
+            jwt_claim(&format!("h.{p}.s"), "xuid").as_deref(),
+            Some("2535")
+        );
         assert_eq!(xsts_error_message(2148916233).contains("Xbox"), true);
     }
 }

@@ -33,7 +33,12 @@ fn logs() -> &'static Mutex<HashMap<String, VecDeque<LogLine>>> {
 }
 
 pub fn get_logs(instance_id: &str) -> Vec<LogLine> {
-    logs().lock().unwrap_or_else(|e| e.into_inner()).get(instance_id).map(|d| d.iter().cloned().collect()).unwrap_or_default()
+    logs()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(instance_id)
+        .map(|d| d.iter().cloned().collect())
+        .unwrap_or_default()
 }
 
 fn push_logs(instance_id: &str, lines: &[LogLine]) {
@@ -80,7 +85,11 @@ impl LogParser {
                         for l in text.lines() {
                             out.push(LogLine {
                                 level: self.level.clone(),
-                                text: if tag == "log4j:Message" && !self.thread.is_empty() { format!("[{}/{}] {}", self.thread, self.level, l) } else { l.to_string() },
+                                text: if tag == "log4j:Message" && !self.thread.is_empty() {
+                                    format!("[{}/{}] {}", self.thread, self.level, l)
+                                } else {
+                                    l.to_string()
+                                },
                             });
                         }
                     }
@@ -100,7 +109,10 @@ impl LogParser {
         } else {
             "INFO"
         };
-        vec![LogLine { level: level.into(), text: line.to_string() }]
+        vec![LogLine {
+            level: level.into(),
+            text: line.to_string(),
+        }]
     }
 }
 
@@ -117,12 +129,20 @@ fn cdata(s: &str, tag: &str) -> Option<String> {
     let start = s.find(&open)? + open.len();
     let end = s[start..].find(&close)? + start;
     let inner = s[start..end].trim();
-    let inner = inner.strip_prefix("<![CDATA[").and_then(|x| x.strip_suffix("]]>")).map(String::from).unwrap_or_else(|| xml_unescape(inner));
+    let inner = inner
+        .strip_prefix("<![CDATA[")
+        .and_then(|x| x.strip_suffix("]]>"))
+        .map(String::from)
+        .unwrap_or_else(|| xml_unescape(inner));
     Some(inner)
 }
 
 fn xml_unescape(s: &str) -> String {
-    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
 
 // ---------------------------------------------------------------------------
@@ -143,7 +163,11 @@ pub struct PreflightReport {
 
 fn mod_count(game: &Path) -> usize {
     std::fs::read_dir(game.join("mods"))
-        .map(|r| r.filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().ends_with(".jar")).count())
+        .map(|r| {
+            r.filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".jar"))
+                .count()
+        })
         .unwrap_or(0)
 }
 
@@ -157,26 +181,46 @@ pub struct Prepared {
 }
 
 /// All checks before launch. Returns a report; `Prepared` only when launchable.
-pub async fn preflight(state: &AppState, instance_id: &str, account_id: Option<&str>) -> AppResult<(PreflightReport, Option<Prepared>)> {
+pub async fn preflight(
+    state: &AppState,
+    instance_id: &str,
+    account_id: Option<&str>,
+) -> AppResult<(PreflightReport, Option<Prepared>)> {
     let inst = instance::get(&state.db, instance_id)?;
     let g = state.settings();
     let eff = settings::effective(&g, &inst.settings);
-    let mut r = PreflightReport { ok: false, java: None, java_requirement: None, max_mb: eff.memory.max_mb, min_mb: eff.memory.min_mb, warnings: vec![], problems: vec![], command_preview: None };
+    let mut r = PreflightReport {
+        ok: false,
+        java: None,
+        java_requirement: None,
+        max_mb: eff.memory.max_mb,
+        min_mb: eff.memory.min_mb,
+        warnings: vec![],
+        problems: vec![],
+        command_preview: None,
+    };
     if state.is_running(&inst.id) {
         r.problems.push(("running".into(), "该实例已在运行".into()));
     }
     if let Some(j) = state.jobs.active_for_instance(&inst.id) {
-        r.problems.push(("busy".into(), format!("正在进行：{}", j.title)));
+        r.problems
+            .push(("busy".into(), format!("正在进行：{}", j.title)));
     }
     let acct = match account_id {
         Some(id) => Some(auth::get(&state.db, id)?),
         None => auth::active(&state.db)?,
     };
     if acct.is_none() {
-        r.problems.push(("no_account".into(), "请先添加一个账户（正版或离线）".into()));
+        r.problems
+            .push(("no_account".into(), "请先添加一个账户（正版或离线）".into()));
     }
-    let Some(vid) = inst.version_id.clone().filter(|_| inst.install_state == "ready") else {
-        r.problems.push(("needs_install".into(), "实例尚未安装完成".into()));
+    let Some(vid) = inst
+        .version_id
+        .clone()
+        .filter(|_| inst.install_state == "ready")
+    else {
+        r.problems
+            .push(("needs_install".into(), "实例尚未安装完成".into()));
         return Ok((r, None));
     };
     let version = match install::resolve_version(&state.paths, &vid) {
@@ -201,19 +245,36 @@ pub async fn preflight(state: &AppState, instance_id: &str, account_id: Option<&
         r.max_mb = rec.recommended_mb;
         r.min_mb = None;
     }
-    if let Some(j) = &choice.java {
-        if !j.is_64bit() && r.max_mb > 1536 && eff.auto_memory {
-            r.max_mb = 1024;
-        }
+    if let Some(j) = &choice.java
+        && !j.is_64bit()
+        && r.max_mb > 1536
+        && eff.auto_memory
+    {
+        r.max_mb = 1024;
     }
-    r.warnings.extend(java::memory_warnings(r.max_mb, r.min_mb, total, choice.java.as_ref()));
+    r.warnings.extend(java::memory_warnings(
+        r.max_mb,
+        r.min_mb,
+        total,
+        choice.java.as_ref(),
+    ));
     match choice.java {
         Some(j) => r.java = Some(j),
-        None => r.problems.push(("java_missing".into(), format!("没有找到合适的 Java：{}", req.reason))),
+        None => r.problems.push((
+            "java_missing".into(),
+            format!("没有找到合适的 Java：{}", req.reason),
+        )),
     }
     r.ok = r.problems.is_empty();
     let prepared = if r.ok {
-        Some(Prepared { inst, version, java: r.java.clone().expect("java checked"), max_mb: r.max_mb, min_mb: r.min_mb, eff })
+        Some(Prepared {
+            inst,
+            version,
+            java: r.java.clone().expect("java checked"),
+            max_mb: r.max_mb,
+            min_mb: r.min_mb,
+            eff,
+        })
     } else {
         None
     };
@@ -242,27 +303,38 @@ pub struct ExitInfo {
     pub duration_secs: i64,
 }
 
-pub async fn launch(state: Arc<AppState>, instance_id: &str, account_id: Option<&str>) -> AppResult<RunningGame> {
+pub async fn launch(
+    state: Arc<AppState>,
+    instance_id: &str,
+    account_id: Option<&str>,
+) -> AppResult<RunningGame> {
     let (report, prepared) = preflight(&state, instance_id, account_id).await?;
     let Some(p) = prepared else {
-        let (code, msg) = report.problems.first().cloned().unwrap_or(("error".into(), "无法启动".into()));
+        let (code, msg) = report
+            .problems
+            .first()
+            .cloned()
+            .unwrap_or(("error".into(), "无法启动".into()));
         return Err(AppError::new(&code, msg));
     };
     let g = state.settings();
     let acct = match account_id {
         Some(id) => auth::get(&state.db, id)?,
-        None => auth::active(&state.db)?.ok_or_else(|| AppError::new("no_account", "请先添加账户"))?,
+        None => {
+            auth::active(&state.db)?.ok_or_else(|| AppError::new("no_account", "请先添加账户"))?
+        }
     };
-    let auth_info = auth::launch_auth(&state.db, &state.client(), &g.msa_client_id, &acct.id).await?;
+    let auth_info =
+        auth::launch_auth(&state.db, &state.client(), &g.msa_client_id, &acct.id).await?;
     let paths = &state.paths;
     let game_dir = paths.game_dir(&p.inst.dir_name);
     for sub in instance::GAME_SUBDIRS {
         std::fs::create_dir_all(game_dir.join(sub))?;
     }
-    if p.eff.backup_before_launch {
-        if let Err(e) = crate::backups::backup_all_worlds(paths, &p.inst, g.max_backups) {
-            tracing::warn!("pre-launch backup failed: {e}");
-        }
+    if p.eff.backup_before_launch
+        && let Err(e) = crate::backups::backup_all_worlds(paths, &p.inst, g.max_backups)
+    {
+        tracing::warn!("pre-launch backup failed: {e}");
     }
     let spec = args::LaunchSpec {
         version: p.version.clone(),
@@ -294,12 +366,25 @@ pub async fn launch(state: Arc<AppState>, instance_id: &str, account_id: Option<
         .kill_on_drop(false);
     #[cfg(windows)]
     c.creation_flags(0x0800_0000);
-    let mut child = c.spawn().map_err(|e| AppError::new("spawn", "无法启动 Java 进程").with_detail(e))?;
+    let mut child = c
+        .spawn()
+        .map_err(|e| AppError::new("spawn", "无法启动 Java 进程").with_detail(e))?;
     let pid = child.id().unwrap_or(0);
     let started = crate::db::now();
-    let rg = RunningGame { instance_id: p.inst.id.clone(), pid, started_at: started };
-    state.running.lock().unwrap_or_else(|e| e.into_inner()).insert(p.inst.id.clone(), rg.clone());
-    logs().lock().unwrap_or_else(|e| e.into_inner()).insert(p.inst.id.clone(), VecDeque::new());
+    let rg = RunningGame {
+        instance_id: p.inst.id.clone(),
+        pid,
+        started_at: started,
+    };
+    state
+        .running
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(p.inst.id.clone(), rg.clone());
+    logs()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(p.inst.id.clone(), VecDeque::new());
     state.emit("game://started", &rg);
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(bool, String)>();
@@ -336,12 +421,19 @@ pub async fn launch(state: Arc<AppState>, instance_id: &str, account_id: Option<
         }
         if !batch.is_empty() {
             push_logs(&iid, &batch);
-            st.emit("game://log", serde_json::json!({"instanceId": iid, "lines": batch}));
+            st.emit(
+                "game://log",
+                serde_json::json!({"instanceId": iid, "lines": batch}),
+            );
         }
     });
 
     let (kill_tx, kill_rx) = tokio::sync::oneshot::channel::<()>();
-    state.kill.lock().unwrap_or_else(|e| e.into_inner()).insert(p.inst.id.clone(), kill_tx);
+    state
+        .kill
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(p.inst.id.clone(), kill_tx);
     window_on_launch(&state, &p.eff.launcher_visibility);
 
     let st = state.clone();
@@ -349,27 +441,53 @@ pub async fn launch(state: Arc<AppState>, instance_id: &str, account_id: Option<
     let restore = p.eff.restore_on_exit;
     let visibility = p.eff.launcher_visibility.clone();
     tokio::spawn(async move {
+        let mut user_stopped = false;
         let status = tokio::select! {
             s = child.wait() => s.ok(),
-            _ = kill_rx => { let _ = child.kill().await; child.wait().await.ok() }
+            _ = kill_rx => {
+                user_stopped = true;
+                let _ = child.kill().await;
+                child.wait().await.ok()
+            }
         };
         let _ = log_task.await;
         let ended = crate::db::now();
         let code = status.and_then(|s| s.code());
-        st.running.lock().unwrap_or_else(|e| e.into_inner()).remove(&inst.id);
-        st.kill.lock().unwrap_or_else(|e| e.into_inner()).remove(&inst.id);
+        st.running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&inst.id);
+        st.kill
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&inst.id);
         let _ = instance::record_play(&st.db, &inst.id, started, ended, code);
         let game_dir = st.paths.game_dir(&inst.dir_name);
         let crash_report = newest_crash_report(&game_dir, started);
-        let crashed = code.map(|c| c != 0).unwrap_or(true) || crash_report.is_some();
-        let mut text: String = get_logs(&inst.id).iter().rev().take(800).map(|l| l.text.clone()).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-        if let Some(cr) = &crash_report {
-            if let Ok(t) = std::fs::read_to_string(cr) {
-                text.push('\n');
-                text.push_str(&t);
-            }
+        // Stopping from the launcher is not a crash, unless the game wrote a crash report.
+        let crashed =
+            crash_report.is_some() || (!user_stopped && code.map(|c| c != 0).unwrap_or(true));
+        let mut text: String = get_logs(&inst.id)
+            .iter()
+            .rev()
+            .take(800)
+            .map(|l| l.text.clone())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Some(cr) = &crash_report
+            && let Ok(t) = std::fs::read_to_string(cr)
+        {
+            text.push('\n');
+            text.push_str(&t);
         }
-        let findings = if crashed { crash::analyze(&text) } else { vec![] };
+        let findings = if crashed {
+            crash::analyze(&text)
+        } else {
+            vec![]
+        };
         let info = ExitInfo {
             instance_id: inst.id.clone(),
             code,
@@ -388,7 +506,11 @@ pub async fn launch(state: Arc<AppState>, instance_id: &str, account_id: Option<
     Ok(rg)
 }
 
-async fn pump_lines<R: tokio::io::AsyncRead + Unpin>(r: R, is_err: bool, tx: tokio::sync::mpsc::UnboundedSender<(bool, String)>) {
+async fn pump_lines<R: tokio::io::AsyncRead + Unpin>(
+    r: R,
+    is_err: bool,
+    tx: tokio::sync::mpsc::UnboundedSender<(bool, String)>,
+) {
     let mut r = tokio::io::BufReader::new(r);
     let mut buf = Vec::with_capacity(512);
     loop {
@@ -406,7 +528,12 @@ async fn pump_lines<R: tokio::io::AsyncRead + Unpin>(r: R, is_err: bool, tx: tok
 }
 
 pub fn kill(state: &AppState, instance_id: &str) -> AppResult<()> {
-    match state.kill.lock().unwrap_or_else(|e| e.into_inner()).remove(instance_id) {
+    match state
+        .kill
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(instance_id)
+    {
         Some(tx) => {
             let _ = tx.send(());
             Ok(())
@@ -435,7 +562,9 @@ pub fn newest_crash_report(game_dir: &Path, since: i64) -> Option<PathBuf> {
 fn window_on_launch(state: &AppState, visibility: &str) {
     use tauri::Manager;
     let Some(app) = state.app.get() else { return };
-    let Some(w) = app.get_webview_window("main") else { return };
+    let Some(w) = app.get_webview_window("main") else {
+        return;
+    };
     match visibility {
         "minimize" => {
             let _ = w.minimize();
@@ -484,7 +613,10 @@ mod tests {
     #[test]
     fn parses_plain_lines() {
         let mut p = LogParser::default();
-        assert_eq!(p.feed("[12:00:00] [main/ERROR]: boom", false)[0].level, "ERROR");
+        assert_eq!(
+            p.feed("[12:00:00] [main/ERROR]: boom", false)[0].level,
+            "ERROR"
+        );
         assert_eq!(p.feed("Exception", true)[0].level, "STDERR");
     }
 }

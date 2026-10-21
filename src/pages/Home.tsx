@@ -16,7 +16,7 @@ export function HomePage() {
   const { navigate, jobs, settings, targetInstance, setTargetInstance } = useApp();
   const [creating, setCreating] = useState(false);
 
-  const list = instances.data ?? [];
+  const list = useMemo(() => instances.data ?? [], [instances.data]);
   const current = useMemo(() => {
     const byId = list.find((i) => i.id === (targetInstance ?? settings?.selectedInstance));
     if (byId) return byId;

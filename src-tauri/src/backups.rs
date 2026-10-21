@@ -3,7 +3,7 @@
 
 use crate::error::{AppError, AppResult};
 use crate::instance::Instance;
-use crate::paths::{safe_join, Paths};
+use crate::paths::{Paths, safe_join};
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -45,7 +45,11 @@ pub fn list_worlds(paths: &Paths, inst: &Instance) -> AppResult<Vec<World>> {
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
-            out.push(World { name: e.file_name().to_string_lossy().into(), size_bytes: crate::instance::dir_size(&e.path()), last_modified: modified });
+            out.push(World {
+                name: e.file_name().to_string_lossy().into(),
+                size_bytes: crate::instance::dir_size(&e.path()),
+                last_modified: modified,
+            });
         }
     }
     out.sort_by(|a, b| b.last_modified.cmp(&a.last_modified));
@@ -74,7 +78,12 @@ pub fn backup_world(paths: &Paths, inst: &Instance, world: &str) -> AppResult<Ba
     }
     let out = paths.backups_dir(&inst.dir_name).join(&name);
     crate::archive::zip_dir(&src, &out, &|rel| rel != "session.lock")?;
-    Ok(Backup { file_name: name, world: world.into(), size_bytes: std::fs::metadata(&out)?.len(), created_at: crate::db::now() })
+    Ok(Backup {
+        file_name: name,
+        world: world.into(),
+        size_bytes: std::fs::metadata(&out)?.len(),
+        created_at: crate::db::now(),
+    })
 }
 
 pub fn backup_all_worlds(paths: &Paths, inst: &Instance, keep: u32) -> AppResult<usize> {
@@ -91,19 +100,40 @@ pub fn list_backups(paths: &Paths, inst: &Instance) -> AppResult<Vec<Backup>> {
     if let Ok(rd) = std::fs::read_dir(paths.backups_dir(&inst.dir_name)) {
         for e in rd.filter_map(|e| e.ok()) {
             let n = e.file_name().to_string_lossy().to_string();
-            let Some(stem) = n.strip_suffix(".zip") else { continue };
-            let Some((world, _)) = stem.rsplit_once("__") else { continue };
+            let Some(stem) = n.strip_suffix(".zip") else {
+                continue;
+            };
+            let Some((world, _)) = stem.rsplit_once("__") else {
+                continue;
+            };
             let m = e.metadata()?;
-            let created = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
-            out.push(Backup { file_name: n.clone(), world: world.into(), size_bytes: m.len(), created_at: created });
+            let created = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            out.push(Backup {
+                file_name: n.clone(),
+                world: world.into(),
+                size_bytes: m.len(),
+                created_at: created,
+            });
         }
     }
-    out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.file_name.cmp(&a.file_name)));
+    out.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then(b.file_name.cmp(&a.file_name))
+    });
     Ok(out)
 }
 
 pub fn prune(paths: &Paths, inst: &Instance, world: &str, keep: u32) -> AppResult<()> {
-    let list: Vec<Backup> = list_backups(paths, inst)?.into_iter().filter(|b| b.world == world).collect();
+    let list: Vec<Backup> = list_backups(paths, inst)?
+        .into_iter()
+        .filter(|b| b.world == world)
+        .collect();
     for b in list.into_iter().skip(keep.max(1) as usize) {
         let _ = std::fs::remove_file(paths.backups_dir(&inst.dir_name).join(&b.file_name));
     }
@@ -120,9 +150,16 @@ fn backup_path(paths: &Paths, inst: &Instance, file: &str) -> AppResult<PathBuf>
 /// Restore a backup. The current world (if any) is backed up first.
 pub fn restore(paths: &Paths, inst: &Instance, file: &str) -> AppResult<()> {
     let zip = backup_path(paths, inst, file)?;
-    let world = file.strip_suffix(".zip").and_then(|s| s.rsplit_once("__")).map(|(w, _)| w.to_string()).ok_or_else(|| AppError::invalid("备份文件名无效"))?;
+    let world = file
+        .strip_suffix(".zip")
+        .and_then(|s| s.rsplit_once("__"))
+        .map(|(w, _)| w.to_string())
+        .ok_or_else(|| AppError::invalid("备份文件名无效"))?;
     let target = world_dir(paths, inst, &world)?;
-    let staging = paths.game_dir(&inst.dir_name).join("saves").join(format!(".restore-{}", uuid::Uuid::new_v4().simple()));
+    let staging = paths
+        .game_dir(&inst.dir_name)
+        .join("saves")
+        .join(format!(".restore-{}", uuid::Uuid::new_v4().simple()));
     crate::archive::extract(&zip, &staging, None, &[]).inspect_err(|_| {
         let _ = std::fs::remove_dir_all(&staging);
     })?;
@@ -150,7 +187,7 @@ pub fn delete_backup(paths: &Paths, inst: &Instance, file: &str) -> AppResult<()
 mod tests {
     use super::*;
     use crate::db::Db;
-    use crate::instance::{create, NewInstance};
+    use crate::instance::{NewInstance, create};
 
     #[test]
     fn backup_restore_roundtrip() {
@@ -158,8 +195,23 @@ mod tests {
         let paths = Paths::new(dir.path());
         paths.ensure().unwrap();
         let db = Db::open_in_memory().unwrap();
-        let inst = create(&db, &paths, &NewInstance { name: "B".into(), mc_version: "1.21.1".into(), loader: "vanilla".into(), loader_version: None, group: None, icon: None }).unwrap();
-        let w = paths.game_dir(&inst.dir_name).join("saves").join("我的世界");
+        let inst = create(
+            &db,
+            &paths,
+            &NewInstance {
+                name: "B".into(),
+                mc_version: "1.21.1".into(),
+                loader: "vanilla".into(),
+                loader_version: None,
+                group: None,
+                icon: None,
+            },
+        )
+        .unwrap();
+        let w = paths
+            .game_dir(&inst.dir_name)
+            .join("saves")
+            .join("我的世界");
         std::fs::create_dir_all(w.join("region")).unwrap();
         std::fs::write(w.join("level.dat"), b"v1").unwrap();
         std::fs::write(w.join("region/r.mca"), b"r").unwrap();

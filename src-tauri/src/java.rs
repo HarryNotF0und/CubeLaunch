@@ -13,8 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-pub const RUNTIME_MANIFEST: &str =
-    "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
+pub const RUNTIME_MANIFEST: &str = "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -88,12 +87,20 @@ fn probe_exec(exe: &Path) -> Option<(String, String, Option<String>)> {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let out = cmd.output().ok()?;
-    let text = String::from_utf8_lossy(&out.stderr).to_string() + &String::from_utf8_lossy(&out.stdout);
+    let text =
+        String::from_utf8_lossy(&out.stderr).to_string() + &String::from_utf8_lossy(&out.stdout);
     let get = |key: &str| {
-        text.lines()
-            .find_map(|l| l.trim().strip_prefix(key).map(|r| r.trim_start_matches([' ', '=']).trim().to_string()))
+        text.lines().find_map(|l| {
+            l.trim()
+                .strip_prefix(key)
+                .map(|r| r.trim_start_matches([' ', '=']).trim().to_string())
+        })
     };
-    Some((get("java.version")?, normalize_arch(&get("os.arch").unwrap_or_default()), get("java.vendor")))
+    Some((
+        get("java.version")?,
+        normalize_arch(&get("os.arch").unwrap_or_default()),
+        get("java.vendor"),
+    ))
 }
 
 pub fn probe(exe: &Path, source: &str) -> Option<JavaInstall> {
@@ -104,7 +111,11 @@ pub fn probe(exe: &Path, source: &str) -> Option<JavaInstall> {
     let home = bin.parent()?;
     let (version, arch, vendor) = probe_release(home).or_else(|| probe_exec(exe))?;
     let major = parse_major(&version)?;
-    let arch = if arch.is_empty() { std::env::consts::ARCH.to_string() } else { arch };
+    let arch = if arch.is_empty() {
+        std::env::consts::ARCH.to_string()
+    } else {
+        arch
+    };
     Some(JavaInstall {
         path: exe.to_string_lossy().to_string(),
         home: home.to_string_lossy().to_string(),
@@ -123,10 +134,10 @@ fn candidate_homes() -> Vec<PathBuf> {
     }
     if let Some(path) = std::env::var_os("PATH") {
         for p in std::env::split_paths(&path) {
-            if p.join(exe_name()).is_file() {
-                if let Some(home) = p.parent() {
-                    v.push(home.to_path_buf());
-                }
+            if p.join(exe_name()).is_file()
+                && let Some(home) = p.parent()
+            {
+                v.push(home.to_path_buf());
             }
         }
     }
@@ -141,8 +152,17 @@ fn candidate_homes() -> Vec<PathBuf> {
             if let Ok(pf) = std::env::var(var) {
                 let pf = PathBuf::from(pf);
                 for vendor in [
-                    "Java", "Eclipse Adoptium", "Eclipse Foundation", "AdoptOpenJDK", "Zulu", "Microsoft",
-                    "BellSoft", "Amazon Corretto", "Semeru", "Liberica", "GraalVM",
+                    "Java",
+                    "Eclipse Adoptium",
+                    "Eclipse Foundation",
+                    "AdoptOpenJDK",
+                    "Zulu",
+                    "Microsoft",
+                    "BellSoft",
+                    "Amazon Corretto",
+                    "Semeru",
+                    "Liberica",
+                    "GraalVM",
                 ] {
                     scan_roots.push(pf.join(vendor));
                 }
@@ -152,7 +172,12 @@ fn candidate_homes() -> Vec<PathBuf> {
         }
         if let Some(local) = dirs::data_local_dir() {
             scan_roots.push(
-                local.join("Packages").join("Microsoft.4297127D64EC6_8wekyb3d8bbwe").join("LocalCache").join("Local").join("runtime"),
+                local
+                    .join("Packages")
+                    .join("Microsoft.4297127D64EC6_8wekyb3d8bbwe")
+                    .join("LocalCache")
+                    .join("Local")
+                    .join("runtime"),
             );
         }
         v.extend(registry_homes());
@@ -172,13 +197,21 @@ fn candidate_homes() -> Vec<PathBuf> {
     }
     for root in scan_roots {
         // depth-limited walk: runtime layouts nest the home 1–4 levels deep
-        for entry in walkdir::WalkDir::new(&root).max_depth(5).into_iter().filter_map(|e| e.ok()) {
-            if entry.file_type().is_file() && entry.file_name() == exe_name() {
-                if let Some(home) = entry.path().parent().and_then(|b| b.parent()) {
-                    if entry.path().parent().map(|b| b.ends_with("bin")).unwrap_or(false) {
-                        v.push(home.to_path_buf());
-                    }
-                }
+        for entry in walkdir::WalkDir::new(&root)
+            .max_depth(5)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
+            if entry.file_type().is_file()
+                && entry.file_name() == exe_name()
+                && let Some(home) = entry.path().parent().and_then(|b| b.parent())
+                && entry
+                    .path()
+                    .parent()
+                    .map(|b| b.ends_with("bin"))
+                    .unwrap_or(false)
+            {
+                v.push(home.to_path_buf());
             }
         }
     }
@@ -187,8 +220,8 @@ fn candidate_homes() -> Vec<PathBuf> {
 
 #[cfg(windows)]
 fn registry_homes() -> Vec<PathBuf> {
-    use winreg::enums::*;
     use winreg::RegKey;
+    use winreg::enums::*;
     let mut out = Vec::new();
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     let roots = [
@@ -204,9 +237,13 @@ fn registry_homes() -> Vec<PathBuf> {
         r"SOFTWARE\BellSoft\Liberica",
     ];
     for root in roots {
-        let Ok(k) = hklm.open_subkey(root) else { continue };
+        let Ok(k) = hklm.open_subkey(root) else {
+            continue;
+        };
         for name in k.enum_keys().filter_map(|x| x.ok()) {
-            let Ok(sub) = k.open_subkey(&name) else { continue };
+            let Ok(sub) = k.open_subkey(&name) else {
+                continue;
+            };
             if let Ok(home) = sub.get_value::<String, _>("JavaHome") {
                 out.push(PathBuf::from(home));
             }
@@ -215,10 +252,10 @@ fn registry_homes() -> Vec<PathBuf> {
             }
             // Adoptium: <ver>\hotspot\MSI\Path
             for nested in ["hotspot\\MSI", "openj9\\MSI"] {
-                if let Ok(n) = sub.open_subkey(nested) {
-                    if let Ok(home) = n.get_value::<String, _>("Path") {
-                        out.push(PathBuf::from(home));
-                    }
+                if let Ok(n) = sub.open_subkey(nested)
+                    && let Ok(home) = n.get_value::<String, _>("Path")
+                {
+                    out.push(PathBuf::from(home));
                 }
             }
         }
@@ -251,7 +288,9 @@ pub fn detect_all(paths: &Paths) -> Vec<JavaInstall> {
 
 fn managed_runtimes(paths: &Paths) -> Vec<PathBuf> {
     let mut v = Vec::new();
-    let Ok(rd) = std::fs::read_dir(paths.runtimes_dir()) else { return v };
+    let Ok(rd) = std::fs::read_dir(paths.runtimes_dir()) else {
+        return v;
+    };
     for e in rd.filter_map(|e| e.ok()) {
         let dir = e.path();
         if !dir.join(".complete").exists() {
@@ -270,7 +309,12 @@ pub fn runtime_java_exe(dir: &Path) -> Option<PathBuf> {
     if direct.is_file() {
         return Some(direct);
     }
-    let mac = dir.join("jre.bundle").join("Contents").join("Home").join("bin").join("java");
+    let mac = dir
+        .join("jre.bundle")
+        .join("Contents")
+        .join("Home")
+        .join("bin")
+        .join("java");
     if mac.is_file() {
         return Some(mac);
     }
@@ -295,16 +339,36 @@ pub struct JavaRequirement {
 /// Compatibility rules (evidence: Mojang `javaVersion` metadata; Forge ≤ 1.16.5
 /// and LaunchWrapper-based setups fail on Java 9+ with the well-known
 /// `AppClassLoader cannot be cast to URLClassLoader` error).
-pub fn requirement(required_major: u32, component: Option<String>, mc_version: &str, loader: &str, optifine: bool) -> JavaRequirement {
+pub fn requirement(
+    required_major: u32,
+    component: Option<String>,
+    mc_version: &str,
+    loader: &str,
+    optifine: bool,
+) -> JavaRequirement {
     let legacy = required_major <= 8;
     let (max, reason) = if legacy && (loader == "forge" || optifine) {
-        (Some(8), format!("{mc_version} 的 Forge / OptiFine（LaunchWrapper）只能在 Java 8 上运行"))
+        (
+            Some(8),
+            format!("{mc_version} 的 Forge / OptiFine（LaunchWrapper）只能在 Java 8 上运行"),
+        )
     } else if legacy {
-        (Some(8), format!("{mc_version} 需要 Java 8；更高版本可能出现兼容问题"))
+        (
+            Some(8),
+            format!("{mc_version} 需要 Java 8；更高版本可能出现兼容问题"),
+        )
     } else {
-        (None, format!("{mc_version} 需要 Java {required_major} 或更高版本（来自官方版本元数据）"))
+        (
+            None,
+            format!("{mc_version} 需要 Java {required_major} 或更高版本（来自官方版本元数据）"),
+        )
     };
-    JavaRequirement { required_major, max_major: max, component, reason }
+    JavaRequirement {
+        required_major,
+        max_major: max,
+        component,
+        reason,
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -320,10 +384,20 @@ pub fn is_compatible(j: &JavaInstall, req: &JavaRequirement) -> bool {
     j.major >= req.required_major && req.max_major.map(|m| j.major <= m).unwrap_or(true)
 }
 
-pub fn select(installs: &[JavaInstall], req: &JavaRequirement, env: &Env, preferred: Option<&str>) -> JavaChoice {
+pub fn select(
+    installs: &[JavaInstall],
+    req: &JavaRequirement,
+    env: &Env,
+    preferred: Option<&str>,
+) -> JavaChoice {
     let mut warnings = Vec::new();
     if let Some(p) = preferred.filter(|p| !p.is_empty()) {
-        match installs.iter().find(|j| j.path == p).cloned().or_else(|| probe(Path::new(p), "system")) {
+        match installs
+            .iter()
+            .find(|j| j.path == p)
+            .cloned()
+            .or_else(|| probe(Path::new(p), "system"))
+        {
             Some(j) => {
                 if !is_compatible(&j, req) {
                     warnings.push(format!("所选 Java {} 不满足要求：{}", j.major, req.reason));
@@ -331,16 +405,25 @@ pub fn select(installs: &[JavaInstall], req: &JavaRequirement, env: &Env, prefer
                 if env.is_64bit() && !j.is_64bit() {
                     warnings.push("所选 Java 为 32 位，最大可用内存约 1.5 GB".into());
                 }
-                return JavaChoice { java: Some(j), warnings, needs_download: false };
+                return JavaChoice {
+                    java: Some(j),
+                    warnings,
+                    needs_download: false,
+                };
             }
             None => warnings.push(format!("指定的 Java 路径不可用：{p}，已改为自动选择")),
         }
     }
-    let mut candidates: Vec<&JavaInstall> = installs.iter().filter(|j| is_compatible(j, req)).collect();
+    let mut candidates: Vec<&JavaInstall> =
+        installs.iter().filter(|j| is_compatible(j, req)).collect();
     // Prefer: native arch, exact major, then closest major; managed before system on ties.
     candidates.sort_by_key(|j| {
         (
-            if j.arch == env.arch || (env.is_64bit() && j.is_64bit()) { 0 } else { 1 },
+            if j.arch == env.arch || (env.is_64bit() && j.is_64bit()) {
+                0
+            } else {
+                1
+            },
             j.major.abs_diff(req.required_major),
             if j.source == "managed" { 0 } else { 1 },
         )
@@ -350,9 +433,17 @@ pub fn select(installs: &[JavaInstall], req: &JavaRequirement, env: &Env, prefer
             if env.is_64bit() && !j.is_64bit() {
                 warnings.push("只找到 32 位 Java，内存将受到限制，建议安装 64 位 Java".into());
             }
-            JavaChoice { java: Some((*j).clone()), warnings, needs_download: false }
+            JavaChoice {
+                java: Some((*j).clone()),
+                warnings,
+                needs_download: false,
+            }
         }
-        None => JavaChoice { java: None, warnings, needs_download: true },
+        None => JavaChoice {
+            java: None,
+            warnings,
+            needs_download: true,
+        },
     }
 }
 
@@ -401,8 +492,14 @@ pub struct RuntimePlan {
     pub version_name: String,
 }
 
-pub async fn plan_runtime(client: &reqwest::Client, paths: &Paths, component: &str, env: &Env) -> AppResult<RuntimePlan> {
-    let all: HashMap<String, HashMap<String, Vec<RuntimeEntry>>> = crate::net::fetch_json(client, RUNTIME_MANIFEST).await?;
+pub async fn plan_runtime(
+    client: &reqwest::Client,
+    paths: &Paths,
+    component: &str,
+    env: &Env,
+) -> AppResult<RuntimePlan> {
+    let all: HashMap<String, HashMap<String, Vec<RuntimeEntry>>> =
+        crate::net::fetch_json(client, RUNTIME_MANIFEST).await?;
     let platform = env.runtime_platform();
     let entry = all
         .get(platform)
@@ -420,7 +517,9 @@ pub async fn plan_runtime(client: &reqwest::Client, paths: &Paths, component: &s
     let mut executables = Vec::new();
     let mut links = Vec::new();
     for (rel, f) in &manifest.files {
-        let dest = crate::paths::safe_join(&dir, rel).ok_or_else(|| AppError::new("invalid_meta", "运行时清单包含非法路径").with_detail(rel))?;
+        let dest = crate::paths::safe_join(&dir, rel).ok_or_else(|| {
+            AppError::new("invalid_meta", "运行时清单包含非法路径").with_detail(rel)
+        })?;
         match f.kind.as_str() {
             "directory" => {
                 std::fs::create_dir_all(&dest)?;
@@ -430,7 +529,11 @@ pub async fn plan_runtime(client: &reqwest::Client, paths: &Paths, component: &s
                 if f.executable {
                     executables.push(dest.clone());
                 }
-                files.push(FileSpec::new(d.raw.url.clone(), dest).sha1(d.raw.sha1.as_deref()).size(d.raw.size));
+                files.push(
+                    FileSpec::new(d.raw.url.clone(), dest)
+                        .sha1(d.raw.sha1.as_deref())
+                        .size(d.raw.size),
+                );
             }
             "link" => {
                 if let Some(t) = &f.target {
@@ -440,7 +543,13 @@ pub async fn plan_runtime(client: &reqwest::Client, paths: &Paths, component: &s
             _ => {}
         }
     }
-    Ok(RuntimePlan { dir, files, executables, links, version_name: entry.version.name.clone() })
+    Ok(RuntimePlan {
+        dir,
+        files,
+        executables,
+        links,
+        version_name: entry.version.name.clone(),
+    })
 }
 
 /// Finalise a downloaded runtime: executable bits, symlinks, completion marker.
@@ -485,14 +594,20 @@ pub struct MemoryInfo {
 pub fn system_memory() -> (u64, u64) {
     let mut sys = sysinfo::System::new();
     sys.refresh_memory();
-    (sys.total_memory() / 1024 / 1024, sys.available_memory() / 1024 / 1024)
+    (
+        sys.total_memory() / 1024 / 1024,
+        sys.available_memory() / 1024 / 1024,
+    )
 }
 
 /// Recommend a heap size. Never more than half of physical RAM, always leaves at
 /// least 2–4 GB for the OS, and scales with how heavy the instance is.
 pub fn recommend_memory(total_mb: u64, modded: bool, mod_count: usize) -> MemoryInfo {
     let reserve = if total_mb >= 16 * 1024 { 4096 } else { 2048 };
-    let max_safe = total_mb.saturating_sub(reserve).min(total_mb / 2 + total_mb / 4).max(1024) as u32;
+    let max_safe = total_mb
+        .saturating_sub(reserve)
+        .min(total_mb / 2 + total_mb / 4)
+        .max(1024) as u32;
     let want: u32 = if !modded {
         if total_mb >= 8 * 1024 { 3072 } else { 2048 }
     } else if mod_count > 150 {
@@ -503,7 +618,12 @@ pub fn recommend_memory(total_mb: u64, modded: bool, mod_count: usize) -> Memory
         4096
     };
     let rec = want.min(max_safe).min((total_mb / 2) as u32).max(1024);
-    MemoryInfo { total_mb, available_mb: 0, recommended_mb: round_to(rec, 512), max_safe_mb: max_safe }
+    MemoryInfo {
+        total_mb,
+        available_mb: 0,
+        recommended_mb: round_to(rec, 512),
+        max_safe_mb: max_safe,
+    }
 }
 
 fn round_to(v: u32, step: u32) -> u32 {
@@ -511,22 +631,30 @@ fn round_to(v: u32, step: u32) -> u32 {
 }
 
 /// Warnings about a memory configuration.
-pub fn memory_warnings(max_mb: u32, min_mb: Option<u32>, total_mb: u64, java: Option<&JavaInstall>) -> Vec<String> {
+pub fn memory_warnings(
+    max_mb: u32,
+    min_mb: Option<u32>,
+    total_mb: u64,
+    java: Option<&JavaInstall>,
+) -> Vec<String> {
     let mut w = Vec::new();
     if total_mb > 0 && max_mb as u64 > total_mb.saturating_sub(1536) {
-        w.push(format!("最大内存 {max_mb} MB 接近或超过物理内存（{total_mb} MB），系统可能卡顿或游戏无法启动"));
+        w.push(format!(
+            "最大内存 {max_mb} MB 接近或超过物理内存（{total_mb} MB），系统可能卡顿或游戏无法启动"
+        ));
     } else if total_mb > 0 && (max_mb as u64) * 100 / total_mb > 75 {
         w.push("分配给游戏的内存超过物理内存的 75%，建议降低以留给系统和其他程序".into());
     }
-    if let Some(j) = java {
-        if !j.is_64bit() && max_mb > 1536 {
-            w.push("32 位 Java 无法使用超过约 1.5 GB 的内存，游戏可能无法启动".into());
-        }
+    if let Some(j) = java
+        && !j.is_64bit()
+        && max_mb > 1536
+    {
+        w.push("32 位 Java 无法使用超过约 1.5 GB 的内存，游戏可能无法启动".into());
     }
-    if let Some(min) = min_mb {
-        if min > max_mb {
-            w.push("初始内存大于最大内存，Java 将拒绝启动".into());
-        }
+    if let Some(min) = min_mb
+        && min > max_mb
+    {
+        w.push("初始内存大于最大内存，Java 将拒绝启动".into());
     }
     w
 }
@@ -548,7 +676,12 @@ mod tests {
     }
 
     fn env64() -> Env {
-        Env { os: "windows".into(), os_version: "10.0.26200".into(), arch: "x86_64".into(), features: Default::default() }
+        Env {
+            os: "windows".into(),
+            os_version: "10.0.26200".into(),
+            arch: "x86_64".into(),
+            features: Default::default(),
+        }
     }
 
     #[test]
@@ -562,11 +695,22 @@ mod tests {
 
     #[test]
     fn selection_prefers_exact_major_not_newest() {
-        let installs = vec![j(25, "x86_64", "system"), j(21, "x86_64", "system"), j(17, "x86_64", "system"), j(8, "x86_64", "system")];
+        let installs = vec![
+            j(25, "x86_64", "system"),
+            j(21, "x86_64", "system"),
+            j(17, "x86_64", "system"),
+            j(8, "x86_64", "system"),
+        ];
         let req = requirement(17, None, "1.20.1", "fabric", false);
-        assert_eq!(select(&installs, &req, &env64(), None).java.unwrap().major, 17);
+        assert_eq!(
+            select(&installs, &req, &env64(), None).java.unwrap().major,
+            17
+        );
         let req = requirement(21, None, "1.21.1", "neoforge", false);
-        assert_eq!(select(&installs, &req, &env64(), None).java.unwrap().major, 21);
+        assert_eq!(
+            select(&installs, &req, &env64(), None).java.unwrap().major,
+            21
+        );
     }
 
     #[test]
@@ -576,7 +720,11 @@ mod tests {
         let c = select(&installs, &req, &env64(), None);
         assert!(c.java.is_none());
         assert!(c.needs_download);
-        let installs = vec![j(21, "x86_64", "system"), j(8, "x86", "system"), j(8, "x86_64", "managed")];
+        let installs = vec![
+            j(21, "x86_64", "system"),
+            j(8, "x86", "system"),
+            j(8, "x86_64", "managed"),
+        ];
         let c = select(&installs, &req, &env64(), None);
         let chosen = c.java.unwrap();
         assert_eq!(chosen.major, 8);
@@ -601,7 +749,11 @@ mod tests {
         assert_eq!(m.recommended_mb, 8192);
         assert!(m.max_safe_mb <= 28 * 1024);
         let m = recommend_memory(4 * 1024, true, 200);
-        assert!(m.recommended_mb <= 2048, "never more than half of RAM: {}", m.recommended_mb);
+        assert!(
+            m.recommended_mb <= 2048,
+            "never more than half of RAM: {}",
+            m.recommended_mb
+        );
         assert!(!memory_warnings(15000, None, 16384, None).is_empty());
         assert!(memory_warnings(4096, None, 16384, None).is_empty());
         assert!(!memory_warnings(4096, None, 16384, Some(&j(8, "x86", "system"))).is_empty());

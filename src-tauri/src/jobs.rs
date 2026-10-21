@@ -3,7 +3,7 @@
 //! retried, or resumed after an app restart, from what is persisted in SQLite.
 //! Jobs run off the UI thread; the UI receives throttled progress snapshots.
 
-use crate::db::{now, Db};
+use crate::db::{Db, now};
 use crate::download::{Control, Engine, FileSpec, Progress};
 use crate::error::{AppError, AppResult};
 use futures_util::future::BoxFuture;
@@ -11,7 +11,7 @@ use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::{Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -50,7 +50,10 @@ impl JobState {
         }
     }
     pub fn is_active(&self) -> bool {
-        matches!(self, JobState::Queued | JobState::Downloading | JobState::Installing | JobState::Paused)
+        matches!(
+            self,
+            JobState::Queued | JobState::Downloading | JobState::Installing | JobState::Paused
+        )
     }
 }
 
@@ -97,7 +100,11 @@ impl Job {
     }
     pub fn control(&self) -> Control {
         Control {
-            cancel: self.cancel.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            cancel: self
+                .cancel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
             paused: self.pause_tx.subscribe(),
         }
     }
@@ -146,7 +153,9 @@ impl JobCtx {
     }
     pub async fn download(&self, files: Vec<FileSpec>) -> AppResult<()> {
         self.mgr.set_state(&self.job, JobState::Downloading, None);
-        self.engine.download_all(files, &self.job.progress, &self.control()).await
+        self.engine
+            .download_all(files, &self.job.progress, &self.control())
+            .await
     }
     pub fn phase(&self, text: impl Into<String>) {
         *self.job.phase.lock().unwrap_or_else(|e| e.into_inner()) = text.into();
@@ -222,7 +231,11 @@ impl JobManager {
             if st == JobState::Downloading {
                 any = true;
                 let delta = done.saturating_sub(sp.0) as f64 / 0.4;
-                sp.1 = if sp.1 == 0.0 { delta } else { sp.1 * 0.7 + delta * 0.3 };
+                sp.1 = if sp.1 == 0.0 {
+                    delta
+                } else {
+                    sp.1 * 0.7 + delta * 0.3
+                };
             } else {
                 sp.1 = 0.0;
                 if st.is_active() {
@@ -246,7 +259,12 @@ impl JobManager {
     }
 
     pub fn get(&self, id: &str) -> Option<Arc<Job>> {
-        self.jobs.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|j| j.id == id).cloned()
+        self.jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|j| j.id == id)
+            .cloned()
     }
 
     /// Active job for an instance, used to block conflicting operations.
@@ -292,7 +310,10 @@ impl JobManager {
     ) -> AppResult<String> {
         {
             let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(j) = jobs.iter().find(|j| j.kind == kind && j.params == params && j.state().is_active()) {
+            if let Some(j) = jobs
+                .iter()
+                .find(|j| j.kind == kind && j.params == params && j.state().is_active())
+            {
                 return Ok(j.id.clone());
             }
         }
@@ -303,14 +324,25 @@ impl JobManager {
             "INSERT INTO jobs(id,kind,title,params,state,instance_id,created_at,updated_at) VALUES(?1,?2,?3,?4,'queued',?5,?6,?6)",
             rusqlite::params![id, kind, title, params.to_string(), instance_id, t],
         )?;
-        let job = self.make_job(id.clone(), kind, title, instance_id.map(String::from), params, JobState::Queued, t);
+        let job = self.make_job(
+            id.clone(),
+            kind,
+            title,
+            instance_id.map(String::from),
+            params,
+            JobState::Queued,
+            t,
+        );
         self.push(job.clone());
         self.run(job, runner);
         Ok(id)
     }
 
     fn build_runner(&self, kind: &str, params: &serde_json::Value) -> AppResult<Runner> {
-        let f = self.factory.get().ok_or_else(|| AppError::new("internal", "任务系统尚未就绪"))?;
+        let f = self
+            .factory
+            .get()
+            .ok_or_else(|| AppError::new("internal", "任务系统尚未就绪"))?;
         f(kind, params)
     }
 
@@ -381,7 +413,11 @@ impl JobManager {
                 return;
             }
             me.set_state(&job, JobState::Downloading, None);
-            let ctx = Arc::new(JobCtx { job: job.clone(), engine: me.engine.clone(), mgr: me.clone() });
+            let ctx = Arc::new(JobCtx {
+                job: job.clone(),
+                engine: me.engine.clone(),
+                mgr: me.clone(),
+            });
             let r = runner(ctx).await;
             drop(permit);
             match r {
@@ -399,7 +435,9 @@ impl JobManager {
     }
 
     pub fn pause(&self, id: &str) -> AppResult<()> {
-        let job = self.get(id).ok_or_else(|| AppError::not_found("任务不存在"))?;
+        let job = self
+            .get(id)
+            .ok_or_else(|| AppError::not_found("任务不存在"))?;
         if matches!(job.state(), JobState::Queued | JobState::Downloading) {
             let _ = job.pause_tx.send(true);
             self.set_state(&job, JobState::Paused, None);
@@ -410,7 +448,9 @@ impl JobManager {
     }
 
     pub fn resume(self: &Arc<Self>, id: &str) -> AppResult<()> {
-        let job = self.get(id).ok_or_else(|| AppError::not_found("任务不存在"))?;
+        let job = self
+            .get(id)
+            .ok_or_else(|| AppError::not_found("任务不存在"))?;
         match job.state() {
             JobState::Paused => {
                 // A job restored after restart has no running task yet.
@@ -429,12 +469,17 @@ impl JobManager {
     }
 
     pub fn cancel(&self, id: &str) -> AppResult<()> {
-        let job = self.get(id).ok_or_else(|| AppError::not_found("任务不存在"))?;
+        let job = self
+            .get(id)
+            .ok_or_else(|| AppError::not_found("任务不存在"))?;
         let st = job.state();
         if !st.is_active() {
             return Ok(());
         }
-        job.cancel.lock().unwrap_or_else(|e| e.into_inner()).cancel();
+        job.cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cancel();
         // restored-but-not-running paused jobs have no task to observe the token
         if st == JobState::Paused && !*job.pause_tx.borrow() {
             self.set_state(&job, JobState::Cancelled, None);
@@ -445,11 +490,18 @@ impl JobManager {
 
     /// Re-run a failed or cancelled job with the same parameters.
     pub fn retry(self: &Arc<Self>, id: &str) -> AppResult<String> {
-        let job = self.get(id).ok_or_else(|| AppError::not_found("任务不存在"))?;
+        let job = self
+            .get(id)
+            .ok_or_else(|| AppError::not_found("任务不存在"))?;
         if job.state().is_active() {
             return Err(AppError::invalid("任务仍在进行中"));
         }
-        let (kind, title, inst, params) = (job.kind.clone(), job.title.clone(), job.instance_id.clone(), job.params.clone());
+        let (kind, title, inst, params) = (
+            job.kind.clone(),
+            job.title.clone(),
+            job.instance_id.clone(),
+            job.params.clone(),
+        );
         self.remove(id)?;
         self.submit(&kind, &title, inst.as_deref(), params)
     }
@@ -465,7 +517,10 @@ impl JobManager {
     pub fn clear_finished(&self) -> AppResult<()> {
         let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
         jobs.retain(|j| j.state().is_active());
-        self.db.conn().execute("DELETE FROM jobs WHERE state IN ('done','failed','cancelled')", [])?;
+        self.db.conn().execute(
+            "DELETE FROM jobs WHERE state IN ('done','failed','cancelled')",
+            [],
+        )?;
         self.dirty.store(true, Ordering::Relaxed);
         Ok(())
     }
@@ -473,22 +528,46 @@ impl JobManager {
     /// Load persisted jobs after startup. Jobs that were running when the app quit
     /// come back as paused so the user can resume them (part files are kept).
     pub fn restore(&self) -> AppResult<()> {
-        let rows: Vec<(String, String, String, String, String, Option<String>, Option<String>, i64, i64)> = {
+        let rows: Vec<(
+            String,
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            i64,
+            i64,
+        )> = {
             let conn = self.db.conn();
             let mut st = conn.prepare(
                 "SELECT id,kind,title,params,state,error,instance_id,created_at,updated_at FROM jobs ORDER BY created_at DESC LIMIT ?1",
             )?;
             let it = st.query_map([HISTORY as i64], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                ))
             })?;
             it.collect::<Result<_, _>>()?
         };
         let mut restored = Vec::new();
-        for (id, kind, title, params, state, error, inst, created, updated) in rows.into_iter().rev() {
+        for (id, kind, title, params, state, error, inst, created, updated) in
+            rows.into_iter().rev()
+        {
             let mut st = JobState::parse(&state);
             if st.is_active() {
                 st = JobState::Paused;
-                self.db.conn().execute("UPDATE jobs SET state='paused' WHERE id=?1", [&id])?;
+                self.db
+                    .conn()
+                    .execute("UPDATE jobs SET state='paused' WHERE id=?1", [&id])?;
             }
             let params = serde_json::from_str(&params).unwrap_or(serde_json::Value::Null);
             let job = self.make_job(id, &kind, &title, inst, params, st, created);
@@ -501,7 +580,10 @@ impl JobManager {
             }
             restored.push(job);
         }
-        self.jobs.lock().unwrap_or_else(|e| e.into_inner()).extend(restored);
+        self.jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(restored);
         Ok(())
     }
 }
@@ -515,37 +597,45 @@ impl<'de> serde::Deserialize<'de> for AppError {
             detail: Option<String>,
         }
         let e = E::deserialize(d)?;
-        Ok(AppError { code: e.code, message: e.message, detail: e.detail })
+        Ok(AppError {
+            code: e.code,
+            message: e.message,
+            detail: e.detail,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::download::tests::{engine, serve, Mode};
+    use crate::download::tests::{Mode, engine, serve};
 
     fn mgr() -> Arc<JobManager> {
         let db = Arc::new(Db::open_in_memory().unwrap());
         let m = JobManager::new(Arc::new(engine()), db);
-        m.set_factory(Arc::new(|kind: &str, params: &serde_json::Value| -> AppResult<Runner> {
-            let kind = kind.to_string();
-            let params = params.clone();
-            Ok(Box::new(move |ctx: Arc<JobCtx>| -> BoxFuture<'static, AppResult<()>> {
-                Box::pin(async move {
-                    match kind.as_str() {
-                        "fail" => Err(AppError::new("x", "boom")),
-                        "dl" => {
-                            let url = params["url"].as_str().unwrap().to_string();
-                            let dest = params["dest"].as_str().unwrap().to_string();
-                            ctx.download(vec![FileSpec::new(url, dest)]).await?;
-                            ctx.installing("post");
-                            Ok(())
-                        }
-                        _ => Ok(()),
-                    }
-                })
-            }))
-        }));
+        m.set_factory(Arc::new(
+            |kind: &str, params: &serde_json::Value| -> AppResult<Runner> {
+                let kind = kind.to_string();
+                let params = params.clone();
+                Ok(Box::new(
+                    move |ctx: Arc<JobCtx>| -> BoxFuture<'static, AppResult<()>> {
+                        Box::pin(async move {
+                            match kind.as_str() {
+                                "fail" => Err(AppError::new("x", "boom")),
+                                "dl" => {
+                                    let url = params["url"].as_str().unwrap().to_string();
+                                    let dest = params["dest"].as_str().unwrap().to_string();
+                                    ctx.download(vec![FileSpec::new(url, dest)]).await?;
+                                    ctx.installing("post");
+                                    Ok(())
+                                }
+                                _ => Ok(()),
+                            }
+                        })
+                    },
+                ))
+            },
+        ));
         m
     }
 
@@ -565,7 +655,8 @@ mod tests {
         let m = mgr();
         let (url, _) = serve(vec![1, 2, 3], Mode::Normal).await;
         let dir = tempfile::tempdir().unwrap();
-        let params = serde_json::json!({"url": url, "dest": dir.path().join("x").to_string_lossy()});
+        let params =
+            serde_json::json!({"url": url, "dest": dir.path().join("x").to_string_lossy()});
         let a = m.submit("dl", "t", None, params.clone()).unwrap();
         let b = m.submit("dl", "t", None, params).unwrap();
         assert_eq!(a, b, "identical active jobs are merged");
@@ -578,7 +669,10 @@ mod tests {
         let m = mgr();
         let id = m.submit("fail", "t", None, serde_json::json!({})).unwrap();
         assert_eq!(wait_done(&m, &id).await, JobState::Failed);
-        assert_eq!(m.get(&id).unwrap().snapshot().error.unwrap().message, "boom");
+        assert_eq!(
+            m.get(&id).unwrap().snapshot().error.unwrap().message,
+            "boom"
+        );
         let id2 = m.retry(&id).unwrap();
         assert_ne!(id, id2);
         assert!(m.get(&id).is_none());
@@ -594,14 +688,23 @@ mod tests {
             )
             .unwrap();
         let m = JobManager::new(Arc::new(engine()), db.clone());
-        m.set_factory(Arc::new(|_: &str, _: &serde_json::Value| -> AppResult<Runner> {
-            Ok(Box::new(|_ctx: Arc<JobCtx>| -> BoxFuture<'static, AppResult<()>> { Box::pin(async { Ok(()) }) }))
-        }));
+        m.set_factory(Arc::new(
+            |_: &str, _: &serde_json::Value| -> AppResult<Runner> {
+                Ok(Box::new(
+                    |_ctx: Arc<JobCtx>| -> BoxFuture<'static, AppResult<()>> {
+                        Box::pin(async { Ok(()) })
+                    },
+                ))
+            },
+        ));
         m.restore().unwrap();
         assert_eq!(m.get("j1").unwrap().state(), JobState::Paused);
         m.resume("j1").unwrap();
         assert_eq!(wait_done(&m, "j1").await, JobState::Done);
-        let st: String = db.conn().query_row("SELECT state FROM jobs WHERE id='j1'", [], |r| r.get(0)).unwrap();
+        let st: String = db
+            .conn()
+            .query_row("SELECT state FROM jobs WHERE id='j1'", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(st, "done");
     }
 }

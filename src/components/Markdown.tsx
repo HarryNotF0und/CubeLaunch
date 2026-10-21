@@ -105,3 +105,4 @@ function htmlToSafe(src: string): string {
   doc.body.childNodes.forEach(walk);
   return out.join("").replace(/(<br>\s*){3,}/g, "<br><br>");
 }
+export const mdToSafeForTest = mdToSafe;

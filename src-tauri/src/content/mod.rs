@@ -142,7 +142,10 @@ pub struct ContentVersion {
 
 impl ContentVersion {
     pub fn primary_file(&self) -> Option<&ContentFile> {
-        self.files.iter().find(|f| f.primary).or_else(|| self.files.first())
+        self.files
+            .iter()
+            .find(|f| f.primary)
+            .or_else(|| self.files.first())
     }
 }
 
@@ -158,7 +161,8 @@ pub trait ContentSource: Send + Sync {
     fn name(&self) -> &'static str;
     async fn search(&self, q: &SearchQuery) -> AppResult<SearchResult>;
     async fn project(&self, id: &str) -> AppResult<Project>;
-    async fn versions(&self, project_id: &str, f: &VersionFilter) -> AppResult<Vec<ContentVersion>>;
+    async fn versions(&self, project_id: &str, f: &VersionFilter)
+    -> AppResult<Vec<ContentVersion>>;
     async fn version(&self, version_id: &str) -> AppResult<ContentVersion>;
     /// Batch project lookup (titles, sides) for dependency display.
     async fn projects(&self, ids: &[String]) -> AppResult<Vec<Project>>;
@@ -177,19 +181,38 @@ pub fn compatible_mod_loaders(loader: &str, mc: &str) -> Vec<String> {
 }
 
 /// Version filter used by default when installing into an instance.
-pub fn filter_for(kind: &str, inst: &crate::instance::Instance, shader_loaders: &[String]) -> AppResult<VersionFilter> {
+pub fn filter_for(
+    kind: &str,
+    inst: &crate::instance::Instance,
+    shader_loaders: &[String],
+) -> AppResult<VersionFilter> {
     let gv = Some(inst.mc_version.clone());
     Ok(match kind {
         "mod" => {
             let l = compatible_mod_loaders(&inst.loader, &inst.mc_version);
             if l.is_empty() {
-                return Err(AppError::new("no_loader", "原版实例无法安装模组，请先为实例安装 Fabric、Forge 或 NeoForge"));
+                return Err(AppError::new(
+                    "no_loader",
+                    "原版实例无法安装模组，请先为实例安装 Fabric、Forge 或 NeoForge",
+                ));
             }
-            VersionFilter { game_version: gv, loaders: l }
+            VersionFilter {
+                game_version: gv,
+                loaders: l,
+            }
         }
-        "shader" => VersionFilter { game_version: gv, loaders: shader_loaders.to_vec() },
-        "resourcepack" => VersionFilter { game_version: gv, loaders: vec![] },
-        "modpack" => VersionFilter { game_version: None, loaders: vec![] },
+        "shader" => VersionFilter {
+            game_version: gv,
+            loaders: shader_loaders.to_vec(),
+        },
+        "resourcepack" => VersionFilter {
+            game_version: gv,
+            loaders: vec![],
+        },
+        "modpack" => VersionFilter {
+            game_version: None,
+            loaders: vec![],
+        },
         other => return Err(AppError::invalid(format!("未知内容类型 {other}"))),
     })
 }
@@ -197,7 +220,10 @@ pub fn filter_for(kind: &str, inst: &crate::instance::Instance, shader_loaders: 
 pub fn source(state: &AppState, name: &str) -> AppResult<Box<dyn ContentSource>> {
     match name {
         "modrinth" => Ok(Box::new(modrinth::Modrinth::new(state.client()))),
-        "curseforge" => Ok(Box::new(curseforge::CurseForge::new(state.client(), curseforge::api_key()?)?)),
+        "curseforge" => Ok(Box::new(curseforge::CurseForge::new(
+            state.client(),
+            curseforge::api_key()?,
+        )?)),
         other => Err(AppError::invalid(format!("未知内容来源 {other}"))),
     }
 }
@@ -220,8 +246,14 @@ mod tests {
     #[test]
     fn loader_compat() {
         assert_eq!(compatible_mod_loaders("fabric", "1.21.1"), vec!["fabric"]);
-        assert_eq!(compatible_mod_loaders("neoforge", "1.20.1"), vec!["neoforge", "forge"]);
-        assert_eq!(compatible_mod_loaders("neoforge", "1.21.1"), vec!["neoforge"]);
+        assert_eq!(
+            compatible_mod_loaders("neoforge", "1.20.1"),
+            vec!["neoforge", "forge"]
+        );
+        assert_eq!(
+            compatible_mod_loaders("neoforge", "1.21.1"),
+            vec!["neoforge"]
+        );
         assert!(compatible_mod_loaders("vanilla", "1.21.1").is_empty());
     }
 
@@ -245,9 +277,19 @@ mod tests {
 
     #[test]
     fn best_version_prefers_release() {
-        let b = best_version(vec![v("beta-new", "beta", "2026-02"), v("rel-old", "release", "2025-01"), v("rel-new", "release", "2026-01")]).unwrap();
+        let b = best_version(vec![
+            v("beta-new", "beta", "2026-02"),
+            v("rel-old", "release", "2025-01"),
+            v("rel-new", "release", "2026-01"),
+        ])
+        .unwrap();
         assert_eq!(b.id, "rel-new");
-        assert_eq!(best_version(vec![v("a", "alpha", "1"), v("b", "beta", "0")]).unwrap().id, "b");
+        assert_eq!(
+            best_version(vec![v("a", "alpha", "1"), v("b", "beta", "0")])
+                .unwrap()
+                .id,
+            "b"
+        );
         assert!(best_version(vec![]).is_none());
     }
 }

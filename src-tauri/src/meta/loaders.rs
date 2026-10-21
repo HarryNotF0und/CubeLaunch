@@ -50,9 +50,19 @@ struct FabricGame {
     version: String,
 }
 
-pub async fn fabric_versions(client: &reqwest::Client, cache: &Path, mc: &str) -> AppResult<Vec<LoaderVersion>> {
-    let games: Vec<FabricGame> =
-        net::cached_json(client, cache, "fabric-games", &format!("{FABRIC_META}/versions/game"), TTL).await?;
+pub async fn fabric_versions(
+    client: &reqwest::Client,
+    cache: &Path,
+    mc: &str,
+) -> AppResult<Vec<LoaderVersion>> {
+    let games: Vec<FabricGame> = net::cached_json(
+        client,
+        cache,
+        "fabric-games",
+        &format!("{FABRIC_META}/versions/game"),
+        TTL,
+    )
+    .await?;
     if !games.iter().any(|g| g.version == mc) {
         return Ok(vec![]);
     }
@@ -79,7 +89,11 @@ pub async fn fabric_versions(client: &reqwest::Client, cache: &Path, mc: &str) -
 }
 
 pub fn fabric_profile_url(mc: &str, loader: &str) -> String {
-    format!("{FABRIC_META}/versions/loader/{}/{}/profile/json", urlencode(mc), urlencode(loader))
+    format!(
+        "{FABRIC_META}/versions/loader/{}/{}/profile/json",
+        urlencode(mc),
+        urlencode(loader)
+    )
 }
 
 // ---------------------------------------------------------------- Forge
@@ -89,8 +103,18 @@ struct Promotions {
     promos: HashMap<String, String>,
 }
 
-pub async fn forge_versions(client: &reqwest::Client, cache: &Path, mc: &str) -> AppResult<Vec<LoaderVersion>> {
-    let xml = cached_text(client, cache, "forge-maven-metadata", &format!("{FORGE_MAVEN}/net/minecraftforge/forge/maven-metadata.xml")).await?;
+pub async fn forge_versions(
+    client: &reqwest::Client,
+    cache: &Path,
+    mc: &str,
+) -> AppResult<Vec<LoaderVersion>> {
+    let xml = cached_text(
+        client,
+        cache,
+        "forge-maven-metadata",
+        &format!("{FORGE_MAVEN}/net/minecraftforge/forge/maven-metadata.xml"),
+    )
+    .await?;
     let promos: Promotions = net::cached_json(
         client,
         cache,
@@ -99,7 +123,9 @@ pub async fn forge_versions(client: &reqwest::Client, cache: &Path, mc: &str) ->
         TTL,
     )
     .await
-    .unwrap_or(Promotions { promos: HashMap::new() });
+    .unwrap_or(Promotions {
+        promos: HashMap::new(),
+    });
     let rec = promos.promos.get(&format!("{mc}-recommended")).cloned();
     let latest = promos.promos.get(&format!("{mc}-latest")).cloned();
     let prefix = format!("{mc}-");
@@ -110,7 +136,8 @@ pub async fn forge_versions(client: &reqwest::Client, cache: &Path, mc: &str) ->
             // Some old builds carry a branch suffix: 1.7.10-10.13.4.1614-1.7.10
             let short = rest.split('-').next().unwrap_or(rest).to_string();
             Some(LoaderVersion {
-                stable: rec.as_deref() == Some(short.as_str()) || latest.as_deref() == Some(short.as_str()),
+                stable: rec.as_deref() == Some(short.as_str())
+                    || latest.as_deref() == Some(short.as_str()),
                 recommended: rec.as_deref() == Some(short.as_str()),
                 experimental: false,
                 version: rest.to_string(),
@@ -154,13 +181,25 @@ pub fn neoforge_mc_version(v: &str) -> Option<String> {
         }
         let minor = p[1];
         let patch = p[2];
-        return Some(if patch == "0" { format!("{major}.{minor}") } else { format!("{major}.{minor}.{patch}") });
+        return Some(if patch == "0" {
+            format!("{major}.{minor}")
+        } else {
+            format!("{major}.{minor}.{patch}")
+        });
     }
     let minor = p.get(1)?;
-    Some(if *minor == "0" { format!("1.{major}") } else { format!("1.{major}.{minor}") })
+    Some(if *minor == "0" {
+        format!("1.{major}")
+    } else {
+        format!("1.{major}.{minor}")
+    })
 }
 
-pub async fn neoforge_versions(client: &reqwest::Client, cache: &Path, mc: &str) -> AppResult<Vec<LoaderVersion>> {
+pub async fn neoforge_versions(
+    client: &reqwest::Client,
+    cache: &Path,
+    mc: &str,
+) -> AppResult<Vec<LoaderVersion>> {
     if mc == "1.20.1" {
         let list: NeoVersions = net::cached_json(
             client,
@@ -174,7 +213,12 @@ pub async fn neoforge_versions(client: &reqwest::Client, cache: &Path, mc: &str)
             .versions
             .into_iter()
             .filter(|v| v.starts_with("1.20.1-"))
-            .map(|v| LoaderVersion { experimental: false, stable: true, recommended: false, version: v })
+            .map(|v| LoaderVersion {
+                experimental: false,
+                stable: true,
+                recommended: false,
+                version: v,
+            })
             .collect();
         out.reverse();
         if let Some(f) = out.first_mut() {
@@ -196,7 +240,12 @@ pub async fn neoforge_versions(client: &reqwest::Client, cache: &Path, mc: &str)
         .filter(|v| neoforge_mc_version(v).as_deref() == Some(mc))
         .map(|v| {
             let exp = v.contains("beta") || v.contains("alpha") || v.contains("snapshot");
-            LoaderVersion { experimental: exp, stable: !exp, recommended: false, version: v }
+            LoaderVersion {
+                experimental: exp,
+                stable: !exp,
+                recommended: false,
+                version: v,
+            }
         })
         .collect();
     out.reverse(); // API lists oldest first
@@ -216,7 +265,12 @@ pub fn neoforge_installer_url(mc: &str, v: &str) -> String {
 
 // ---------------------------------------------------------------- helpers
 
-pub async fn versions_for(client: &reqwest::Client, cache: &Path, loader: &str, mc: &str) -> AppResult<Vec<LoaderVersion>> {
+pub async fn versions_for(
+    client: &reqwest::Client,
+    cache: &Path,
+    loader: &str,
+    mc: &str,
+) -> AppResult<Vec<LoaderVersion>> {
     match loader {
         "fabric" => fabric_versions(client, cache, mc).await,
         "forge" => forge_versions(client, cache, mc).await,
@@ -227,14 +281,25 @@ pub async fn versions_for(client: &reqwest::Client, cache: &Path, loader: &str, 
 }
 
 /// Verify against official metadata that `loader_version` exists for `mc`.
-pub async fn check_compat(client: &reqwest::Client, cache: &Path, loader: &str, mc: &str, loader_version: &str) -> AppResult<LoaderVersion> {
+pub async fn check_compat(
+    client: &reqwest::Client,
+    cache: &Path,
+    loader: &str,
+    mc: &str,
+    loader_version: &str,
+) -> AppResult<LoaderVersion> {
     let list = versions_for(client, cache, loader, mc).await?;
-    list.into_iter().find(|v| v.version == loader_version).ok_or_else(|| {
-        AppError::new(
-            "incompatible",
-            format!("{} {loader_version} 不支持 Minecraft {mc}（官方元数据中没有这个组合）", loader_display(loader)),
-        )
-    })
+    list.into_iter()
+        .find(|v| v.version == loader_version)
+        .ok_or_else(|| {
+            AppError::new(
+                "incompatible",
+                format!(
+                    "{} {loader_version} 不支持 Minecraft {mc}（官方元数据中没有这个组合）",
+                    loader_display(loader)
+                ),
+            )
+        })
 }
 
 pub fn loader_display(l: &str) -> &'static str {
@@ -251,14 +316,22 @@ fn parse_maven_versions(xml: &str) -> Vec<String> {
     re.captures_iter(xml).map(|c| c[1].to_string()).collect()
 }
 
-async fn cached_text(client: &reqwest::Client, cache: &Path, key: &str, url: &str) -> AppResult<String> {
+async fn cached_text(
+    client: &reqwest::Client,
+    cache: &Path,
+    key: &str,
+    url: &str,
+) -> AppResult<String> {
     let file = cache.join(format!("{key}.txt"));
-    if let Ok(m) = std::fs::metadata(&file) {
-        if m.modified().ok().and_then(|t| t.elapsed().ok()).map(|a| a < TTL).unwrap_or(false) {
-            if let Ok(s) = std::fs::read_to_string(&file) {
-                return Ok(s);
-            }
-        }
+    if let Ok(m) = std::fs::metadata(&file)
+        && m.modified()
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .map(|a| a < TTL)
+            .unwrap_or(false)
+        && let Ok(s) = std::fs::read_to_string(&file)
+    {
+        return Ok(s);
     }
     match net::fetch_bytes(client, url).await {
         Ok(b) => {
@@ -272,11 +345,21 @@ async fn cached_text(client: &reqwest::Client, cache: &Path, key: &str, url: &st
 }
 
 fn cache_key(s: &str) -> String {
-    s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect()
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 fn urlencode(s: &str) -> String {
-    url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>().replace('+', "%20")
+    url::form_urlencoded::byte_serialize(s.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20")
 }
 
 #[cfg(test)]
@@ -286,19 +369,28 @@ mod tests {
     #[test]
     fn neoforge_version_mapping() {
         assert_eq!(neoforge_mc_version("21.1.264").as_deref(), Some("1.21.1"));
-        assert_eq!(neoforge_mc_version("20.4.0-beta").as_deref(), Some("1.20.4"));
+        assert_eq!(
+            neoforge_mc_version("20.4.0-beta").as_deref(),
+            Some("1.20.4")
+        );
         assert_eq!(neoforge_mc_version("21.0.167").as_deref(), Some("1.21"));
         assert_eq!(neoforge_mc_version("21.11.48").as_deref(), Some("1.21.11"));
         assert_eq!(neoforge_mc_version("26.1.2.122").as_deref(), Some("26.1.2"));
         assert_eq!(neoforge_mc_version("26.3.0.95").as_deref(), Some("26.3"));
-        assert_eq!(neoforge_mc_version("26.1.0.0-alpha.1+snapshot-1").as_deref(), Some("26.1"));
+        assert_eq!(
+            neoforge_mc_version("26.1.0.0-alpha.1+snapshot-1").as_deref(),
+            Some("26.1")
+        );
         assert_eq!(neoforge_mc_version("0.25w14craftmine.3-beta"), None);
     }
 
     #[test]
     fn maven_metadata_parsing() {
         let xml = "<metadata><versioning><versions><version>1.21.1-52.1.20</version><version>1.7.10-10.13.4.1614-1.7.10</version></versions></versioning></metadata>";
-        assert_eq!(parse_maven_versions(xml), vec!["1.21.1-52.1.20", "1.7.10-10.13.4.1614-1.7.10"]);
+        assert_eq!(
+            parse_maven_versions(xml),
+            vec!["1.21.1-52.1.20", "1.7.10-10.13.4.1614-1.7.10"]
+        );
     }
 
     #[test]
@@ -311,7 +403,13 @@ mod tests {
             neoforge_installer_url("1.21.1", "21.1.264"),
             "https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.264/neoforge-21.1.264-installer.jar"
         );
-        assert!(neoforge_installer_url("1.20.1", "1.20.1-47.1.106").contains("/net/neoforged/forge/1.20.1-47.1.106/"));
-        assert_eq!(fabric_profile_url("1.21.1", "0.17.2"), "https://meta.fabricmc.net/v2/versions/loader/1.21.1/0.17.2/profile/json");
+        assert!(
+            neoforge_installer_url("1.20.1", "1.20.1-47.1.106")
+                .contains("/net/neoforged/forge/1.20.1-47.1.106/")
+        );
+        assert_eq!(
+            fabric_profile_url("1.21.1", "0.17.2"),
+            "https://meta.fabricmc.net/v2/versions/loader/1.21.1/0.17.2/profile/json"
+        );
     }
 }

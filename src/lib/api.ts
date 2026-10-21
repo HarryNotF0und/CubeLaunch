@@ -148,7 +148,7 @@ export interface ShaderRuntime { installed?: string | null; shaderLoaders: strin
 export interface ManualFile { title: string; fileName: string; folder: string; pageUrl: string }
 export interface IntegrityReport {
   filesOk: boolean; filesMessage?: string | null; missingDependencies: string[]; duplicateMods: string[];
-  wrongLoader: string[]; manualDownloads: ManualFile[];
+  wrongLoader: string[]; declaredConflicts: string[]; manualDownloads: ManualFile[];
 }
 export interface PackSummary {
   format: string; name: string; version: string; mcVersion: string; loader: string; loaderVersion?: string | null;
@@ -235,6 +235,7 @@ export const api = {
   setCurseforgeKey: (key: string | null) => call<void>("set_curseforge_key", { key }),
   contentSearch: (source: string, query: SearchQuery) => call<SearchResult>("content_search", { source, query }),
   contentProject: (source: string, id: string) => call<Project>("content_project", { source, id }),
+  contentCategories: () => call<[string, string][]>("content_categories"),
   contentVersions: (source: string, projectId: string, kind: string, instanceId: string | null, all: boolean) =>
     call<ContentVersion[]>("content_versions", { source, projectId, kind, instanceId, all }),
   planInstall: (source: string, instanceId: string, projectId: string, versionId: string | null, kind: string) =>

@@ -23,20 +23,25 @@ impl Paths {
     /// Resolve the data root: `CUBELAUNCH_HOME` env var, else portable mode
     /// (`portable.txt` next to the executable → `<exe dir>/data`), else the OS data dir.
     pub fn resolve() -> Self {
-        if let Ok(p) = std::env::var("CUBELAUNCH_HOME") {
-            if !p.trim().is_empty() {
-                return Self { root: PathBuf::from(p) };
-            }
+        if let Ok(p) = std::env::var("CUBELAUNCH_HOME")
+            && !p.trim().is_empty()
+        {
+            return Self {
+                root: PathBuf::from(p),
+            };
         }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                if dir.join("portable.txt").exists() {
-                    return Self { root: dir.join("data") };
-                }
-            }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+            && dir.join("portable.txt").exists()
+        {
+            return Self {
+                root: dir.join("data"),
+            };
         }
         let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
-        Self { root: base.join("CubeLaunch") }
+        Self {
+            root: base.join("CubeLaunch"),
+        }
     }
 
     pub fn new(root: impl Into<PathBuf>) -> Self {
@@ -193,7 +198,10 @@ mod tests {
         assert!(safe_join(base, "..\\x").is_none());
         assert!(safe_join(base, "").is_none());
         assert!(safe_join(base, "./").is_none());
-        assert_eq!(safe_join(base, "mods/a.jar").unwrap(), base.join("mods").join("a.jar"));
+        assert_eq!(
+            safe_join(base, "mods/a.jar").unwrap(),
+            base.join("mods").join("a.jar")
+        );
         assert_eq!(safe_join(base, "a/../b.txt").unwrap(), base.join("b.txt"));
     }
 

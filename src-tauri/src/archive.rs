@@ -10,7 +10,12 @@ use std::path::{Path, PathBuf};
 /// Extract all entries (optionally only those under `prefix`, which is stripped)
 /// into `dest`. Entries whose path starts with any of `exclude` are skipped.
 /// Returns the list of written files.
-pub fn extract(zip_path: &Path, dest: &Path, prefix: Option<&str>, exclude: &[String]) -> AppResult<Vec<PathBuf>> {
+pub fn extract(
+    zip_path: &Path,
+    dest: &Path,
+    prefix: Option<&str>,
+    exclude: &[String],
+) -> AppResult<Vec<PathBuf>> {
     let file = std::fs::File::open(zip_path)?;
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file))?;
     let mut written = Vec::new();
@@ -28,8 +33,9 @@ pub fn extract(zip_path: &Path, dest: &Path, prefix: Option<&str>, exclude: &[St
         if rel.is_empty() || exclude.iter().any(|e| rel.starts_with(e.as_str())) {
             continue;
         }
-        let out = safe_join(dest, &rel)
-            .ok_or_else(|| AppError::new("unsafe_archive", "压缩包包含不安全的路径，已拒绝解压").with_detail(&raw))?;
+        let out = safe_join(dest, &rel).ok_or_else(|| {
+            AppError::new("unsafe_archive", "压缩包包含不安全的路径，已拒绝解压").with_detail(&raw)
+        })?;
         if entry.is_dir() {
             std::fs::create_dir_all(&out)?;
             continue;
@@ -69,7 +75,10 @@ pub fn read_entry(zip_path: &Path, name: &str) -> AppResult<Option<Vec<u8>>> {
 pub fn list_entries(zip_path: &Path) -> AppResult<Vec<String>> {
     let file = std::fs::File::open(zip_path)?;
     let zip = zip::ZipArchive::new(std::io::BufReader::new(file))?;
-    Ok(zip.file_names().filter_map(|s| s.ok().map(|s| s.to_string())).collect())
+    Ok(zip
+        .file_names()
+        .filter_map(|s| s.ok().map(|s| s.to_string()))
+        .collect())
 }
 
 /// Extract one entry to a file path.
@@ -118,14 +127,23 @@ pub fn add_dir(
         .compression_method(zip::CompressionMethod::Deflated)
         .large_file(true);
     let mut count = 0;
-    for entry in walkdir::WalkDir::new(src).into_iter().filter_map(|e| e.ok()) {
+    for entry in walkdir::WalkDir::new(src)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
         let path = entry.path();
-        let Ok(rel) = path.strip_prefix(src) else { continue };
+        let Ok(rel) = path.strip_prefix(src) else {
+            continue;
+        };
         let rel = rel.to_string_lossy().replace('\\', "/");
         if rel.is_empty() || !filter(&rel) {
             continue;
         }
-        let name = if prefix.is_empty() { rel.clone() } else { format!("{prefix}/{rel}") };
+        let name = if prefix.is_empty() {
+            rel.clone()
+        } else {
+            format!("{prefix}/{rel}")
+        };
         if entry.file_type().is_dir() {
             writer.add_directory(format!("{name}/"), opts)?;
         } else if entry.file_type().is_file() {
@@ -172,7 +190,15 @@ mod tests {
     fn extracts_with_prefix_and_exclude() {
         let dir = tempfile::tempdir().unwrap();
         let z = dir.path().join("a.zip");
-        make_zip(&z, &[("overrides/config/a.cfg", b"x"), ("overrides/mods/b.jar", b"y"), ("META-INF/MANIFEST.MF", b"m"), ("other.txt", b"z")]);
+        make_zip(
+            &z,
+            &[
+                ("overrides/config/a.cfg", b"x"),
+                ("overrides/mods/b.jar", b"y"),
+                ("META-INF/MANIFEST.MF", b"m"),
+                ("other.txt", b"z"),
+            ],
+        );
         let dest = dir.path().join("out");
         let w = extract(&z, &dest, Some("overrides/"), &[]).unwrap();
         assert_eq!(w.len(), 2);

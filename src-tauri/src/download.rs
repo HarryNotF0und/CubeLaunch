@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::{Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,7 +47,13 @@ pub struct FileSpec {
 
 impl FileSpec {
     pub fn new(url: impl Into<String>, dest: impl Into<PathBuf>) -> Self {
-        Self { urls: vec![url.into()], dest: dest.into(), size: None, hash: None, verify_existing: false }
+        Self {
+            urls: vec![url.into()],
+            dest: dest.into(),
+            size: None,
+            hash: None,
+            verify_existing: false,
+        }
     }
     pub fn sha1(mut self, h: Option<&str>) -> Self {
         self.hash = h.filter(|s| !s.is_empty()).map(Hash::sha1);
@@ -78,7 +84,13 @@ pub struct Control {
 impl Control {
     pub fn standalone() -> (Self, watch::Sender<bool>) {
         let (tx, rx) = watch::channel(false);
-        (Self { cancel: CancellationToken::new(), paused: rx }, tx)
+        (
+            Self {
+                cancel: CancellationToken::new(),
+                paused: rx,
+            },
+            tx,
+        )
     }
 
     pub fn check(&self) -> AppResult<()> {
@@ -123,7 +135,11 @@ impl RateLimiter {
             st.0 = (st.0 + elapsed * rate).min(rate);
             st.1 = now;
             st.0 -= bytes as f64;
-            if st.0 < 0.0 { Duration::from_secs_f64(-st.0 / rate) } else { Duration::ZERO }
+            if st.0 < 0.0 {
+                Duration::from_secs_f64(-st.0 / rate)
+            } else {
+                Duration::ZERO
+            }
         };
         if !wait.is_zero() {
             tokio::time::sleep(wait).await;
@@ -152,17 +168,25 @@ impl Engine {
             client: RwLock::new(net::build_client(proxy)?),
             sem: RwLock::new(Arc::new(Semaphore::new(dl.concurrency.max(1) as usize))),
             settings: RwLock::new(dl),
-            limiter: RateLimiter { state: Mutex::new((0.0, Instant::now())) },
+            limiter: RateLimiter {
+                state: Mutex::new((0.0, Instant::now())),
+            },
             locks: Mutex::new(HashMap::new()),
         })
     }
 
     pub fn client(&self) -> reqwest::Client {
-        self.client.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.client
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn settings(&self) -> DownloadSettings {
-        self.settings.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Apply new settings. Running downloads keep their permits; new ones use the new limit.
@@ -191,33 +215,47 @@ impl Engine {
 
     /// Download many files with bounded concurrency. Every file is attempted; the
     /// error lists how many failed so a retry only re-fetches what is missing.
-    pub async fn download_all(&self, files: Vec<FileSpec>, progress: &Arc<Progress>, ctl: &Control) -> AppResult<()> {
+    pub async fn download_all(
+        &self,
+        files: Vec<FileSpec>,
+        progress: &Arc<Progress>,
+        ctl: &Control,
+    ) -> AppResult<()> {
         // de-duplicate identical destinations inside one batch
         let mut seen = std::collections::HashSet::new();
-        let files: Vec<FileSpec> = files.into_iter().filter(|f| seen.insert(f.dest.clone())).collect();
-        progress.total_files.fetch_add(files.len() as u64, Ordering::Relaxed);
+        let files: Vec<FileSpec> = files
+            .into_iter()
+            .filter(|f| seen.insert(f.dest.clone()))
+            .collect();
+        progress
+            .total_files
+            .fetch_add(files.len() as u64, Ordering::Relaxed);
         let known: u64 = files.iter().filter_map(|f| f.size).sum();
         progress.total_bytes.fetch_add(known, Ordering::Relaxed);
 
         let conc = (self.settings().concurrency.max(1) as usize) * 2;
-        let results: Vec<(PathBuf, AppResult<()>)> = futures_util::stream::iter(files.into_iter().map(|f| {
-            let progress = progress.clone();
-            let ctl = ctl.clone();
-            async move {
-                let dest = f.dest.clone();
-                let r = self.download_one(&f, &progress, &ctl).await;
-                if r.is_ok() {
-                    progress.done_files.fetch_add(1, Ordering::Relaxed);
+        let results: Vec<(PathBuf, AppResult<()>)> =
+            futures_util::stream::iter(files.into_iter().map(|f| {
+                let progress = progress.clone();
+                let ctl = ctl.clone();
+                async move {
+                    let dest = f.dest.clone();
+                    let r = self.download_one(&f, &progress, &ctl).await;
+                    if r.is_ok() {
+                        progress.done_files.fetch_add(1, Ordering::Relaxed);
+                    }
+                    (dest, r)
                 }
-                (dest, r)
-            }
-        }))
-        .buffer_unordered(conc)
-        .collect()
-        .await;
+            }))
+            .buffer_unordered(conc)
+            .collect()
+            .await;
 
         ctl.check()?;
-        let failed: Vec<_> = results.into_iter().filter_map(|(p, r)| r.err().map(|e| (p, e))).collect();
+        let failed: Vec<_> = results
+            .into_iter()
+            .filter_map(|(p, r)| r.err().map(|e| (p, e)))
+            .collect();
         if failed.is_empty() {
             return Ok(());
         }
@@ -238,7 +276,12 @@ impl Engine {
     }
 
     /// Download one file to its destination (no-op when an identical file exists).
-    pub async fn download_one(&self, f: &FileSpec, progress: &Arc<Progress>, ctl: &Control) -> AppResult<()> {
+    pub async fn download_one(
+        &self,
+        f: &FileSpec,
+        progress: &Arc<Progress>,
+        ctl: &Control,
+    ) -> AppResult<()> {
         let lock = self.lock_for(&f.dest);
         let _guard = lock.lock().await;
 
@@ -249,12 +292,15 @@ impl Engine {
                     progress.done_bytes.fetch_add(m.len(), Ordering::Relaxed);
                 }
             } else {
-                progress.done_bytes.fetch_add(f.size.unwrap_or(0), Ordering::Relaxed);
+                progress
+                    .done_bytes
+                    .fetch_add(f.size.unwrap_or(0), Ordering::Relaxed);
             }
             return Ok(());
         }
         if f.urls.is_empty() {
-            return Err(AppError::new("no_source", "该文件没有可用的下载地址").with_detail(f.dest.display()));
+            return Err(AppError::new("no_source", "该文件没有可用的下载地址")
+                .with_detail(f.dest.display()));
         }
         if let Some(parent) = f.dest.parent() {
             tokio::fs::create_dir_all(parent).await?;
@@ -314,12 +360,15 @@ impl Engine {
         counted: &mut u64,
     ) -> Result<(), Attempt> {
         let part = part_path(&f.dest);
-        let mut start = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
-        if let Some(size) = f.size {
-            if start > size {
-                let _ = tokio::fs::remove_file(&part).await;
-                start = 0;
-            }
+        let mut start = tokio::fs::metadata(&part)
+            .await
+            .map(|m| m.len())
+            .unwrap_or(0);
+        if let Some(size) = f.size
+            && start > size
+        {
+            let _ = tokio::fs::remove_file(&part).await;
+            start = 0;
         }
         // progress already reflects `counted` bytes from earlier attempts; resync to `start`
         sync_counted(progress, counted, start, f.size.is_none());
@@ -348,22 +397,31 @@ impl Engine {
                 }
                 let _ = tokio::fs::remove_file(&part).await;
                 sync_counted(progress, counted, 0, f.size.is_none());
-                return Err(Attempt::Retry(AppError::new("network", "续传位置无效，将重新下载")));
+                return Err(Attempt::Retry(AppError::new(
+                    "network",
+                    "续传位置无效，将重新下载",
+                )));
             }
             404 | 410 | 403 => {
                 return Err(Attempt::Fatal(
-                    AppError::new("not_found", format!("服务器返回 HTTP {}", status.as_u16())).with_detail(url),
-                ))
+                    AppError::new("not_found", format!("服务器返回 HTTP {}", status.as_u16()))
+                        .with_detail(url),
+                ));
             }
             429 | 500..=599 => {
                 return Err(Attempt::Retry(
-                    AppError::new("network", format!("服务器暂时不可用 (HTTP {})", status.as_u16())).with_detail(url),
-                ))
+                    AppError::new(
+                        "network",
+                        format!("服务器暂时不可用 (HTTP {})", status.as_u16()),
+                    )
+                    .with_detail(url),
+                ));
             }
             _ => {
                 return Err(Attempt::Fatal(
-                    AppError::new("network", format!("服务器返回 HTTP {}", status.as_u16())).with_detail(url),
-                ))
+                    AppError::new("network", format!("服务器返回 HTTP {}", status.as_u16()))
+                        .with_detail(url),
+                ));
             }
         }
         if !append {
@@ -399,18 +457,27 @@ impl Engine {
                 None => break,
                 Some(Ok(chunk)) => {
                     self.limiter.acquire(chunk.len(), limit).await;
-                    file.write_all(&chunk).await.map_err(|e| Attempt::Fatal(e.into()))?;
+                    file.write_all(&chunk)
+                        .await
+                        .map_err(|e| Attempt::Fatal(e.into()))?;
                     *counted += chunk.len() as u64;
-                    progress.done_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                    progress
+                        .done_bytes
+                        .fetch_add(chunk.len() as u64, Ordering::Relaxed);
                     if f.size.is_none() {
-                        progress.total_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                        progress
+                            .total_bytes
+                            .fetch_add(chunk.len() as u64, Ordering::Relaxed);
                     }
                     // `counted` includes resumed bytes, so it is the size of the part file.
                     if f.size.is_some_and(|size| *counted > size) {
                         drop(file);
                         let _ = tokio::fs::remove_file(&part).await;
                         sync_counted(progress, counted, 0, false);
-                        return Err(Attempt::Retry(AppError::new("size_mismatch", "下载内容超过预期大小")));
+                        return Err(Attempt::Retry(AppError::new(
+                            "size_mismatch",
+                            "下载内容超过预期大小",
+                        )));
                     }
                 }
                 Some(Err(e)) => {
@@ -420,7 +487,9 @@ impl Engine {
             }
         }
         file.flush().await.map_err(|e| Attempt::Fatal(e.into()))?;
-        file.sync_all().await.map_err(|e| Attempt::Fatal(e.into()))?;
+        file.sync_all()
+            .await
+            .map_err(|e| Attempt::Fatal(e.into()))?;
         drop(file);
         self.finish(f, &part).await.map_err(|e| {
             sync_counted(progress, counted, 0, f.size.is_none());
@@ -435,12 +504,12 @@ impl Engine {
     /// Verify the part file and atomically move it into place.
     async fn finish(&self, f: &FileSpec, part: &Path) -> AppResult<()> {
         let len = tokio::fs::metadata(part).await?.len();
-        if let Some(size) = f.size {
-            if len != size {
-                let _ = tokio::fs::remove_file(part).await;
-                return Err(AppError::new("size_mismatch", "文件大小与预期不符")
-                    .with_detail(format!("{}: expected {size}, got {len}", f.dest.display())));
-            }
+        if let Some(size) = f.size
+            && len != size
+        {
+            let _ = tokio::fs::remove_file(part).await;
+            return Err(AppError::new("size_mismatch", "文件大小与预期不符")
+                .with_detail(format!("{}: expected {size}, got {len}", f.dest.display())));
         }
         if let Some(h) = &f.hash {
             let p = part.to_path_buf();
@@ -450,8 +519,10 @@ impl Engine {
                 .map_err(|e| AppError::new("internal", "校验任务失败").with_detail(e))??;
             if !ok {
                 let _ = tokio::fs::remove_file(part).await;
-                return Err(AppError::new("hash_mismatch", "文件校验失败（哈希不匹配），已丢弃")
-                    .with_detail(f.dest.display()));
+                return Err(
+                    AppError::new("hash_mismatch", "文件校验失败（哈希不匹配），已丢弃")
+                        .with_detail(f.dest.display()),
+                );
             }
         }
         tokio::fs::rename(part, &f.dest).await?;
@@ -500,9 +571,11 @@ async fn existing_ok(f: &FileSpec) -> AppResult<bool> {
         Some(h) => {
             let p = f.dest.clone();
             let h = h.clone();
-            Ok(tokio::task::spawn_blocking(move || verify_hash(&p, &h).unwrap_or(false))
-                .await
-                .unwrap_or(false))
+            Ok(
+                tokio::task::spawn_blocking(move || verify_hash(&p, &h).unwrap_or(false))
+                    .await
+                    .unwrap_or(false),
+            )
         }
         // no size and no hash: trust the existing file
         None => Ok(f.size.is_some() || meta.len() > 0),
@@ -578,7 +651,9 @@ pub mod tests {
         let body = Arc::new(body);
         tokio::spawn(async move {
             loop {
-                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
                 let body = body.clone();
                 let n = hits2.fetch_add(1, Ordering::SeqCst);
                 tokio::spawn(async move {
@@ -603,10 +678,15 @@ pub mod tests {
                         .and_then(|l| l.split('=').nth(1))
                         .and_then(|r| r.trim().trim_end_matches('-').parse::<usize>().ok());
                     let (status, slice) = match range {
-                        Some(s) if mode != Mode::NoRange && s < data.len() => ("206 Partial Content", data[s..].to_vec()),
+                        Some(s) if mode != Mode::NoRange && s < data.len() => {
+                            ("206 Partial Content", data[s..].to_vec())
+                        }
                         _ => ("200 OK", data),
                     };
-                    let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", slice.len());
+                    let head = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        slice.len()
+                    );
                     let _ = sock.write_all(head.as_bytes()).await;
                     if mode == Mode::Slow {
                         for c in slice.chunks(1024) {
@@ -627,7 +707,14 @@ pub mod tests {
     pub fn engine() -> Engine {
         let mut dl = DownloadSettings::default();
         dl.retries = 2;
-        Engine::new(dl, &ProxySettings { mode: "none".into(), url: String::new() }).unwrap()
+        Engine::new(
+            dl,
+            &ProxySettings {
+                mode: "none".into(),
+                url: String::new(),
+            },
+        )
+        .unwrap()
     }
 
     fn body() -> Vec<u8> {
@@ -644,7 +731,9 @@ pub mod tests {
         let (url, _) = serve(b.clone(), Mode::Normal).await;
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("a").join("f.bin");
-        let f = FileSpec::new(&url, &dest).sha1(Some(&sha1_of(&b))).size(Some(b.len() as u64));
+        let f = FileSpec::new(&url, &dest)
+            .sha1(Some(&sha1_of(&b)))
+            .size(Some(b.len() as u64));
         let p = Arc::new(Progress::default());
         let (ctl, _tx) = Control::standalone();
         engine().download_all(vec![f], &p, &ctl).await.unwrap();
@@ -660,9 +749,14 @@ pub mod tests {
         let (url, hits) = serve(b.clone(), Mode::Corrupt).await;
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("f.bin");
-        let f = FileSpec::new(&url, &dest).sha1(Some(&sha1_of(&b))).size(Some(b.len() as u64));
+        let f = FileSpec::new(&url, &dest)
+            .sha1(Some(&sha1_of(&b)))
+            .size(Some(b.len() as u64));
         let (ctl, _tx) = Control::standalone();
-        let err = engine().download_all(vec![f], &Arc::new(Progress::default()), &ctl).await.unwrap_err();
+        let err = engine()
+            .download_all(vec![f], &Arc::new(Progress::default()), &ctl)
+            .await
+            .unwrap_err();
         assert_eq!(err.code, "hash_mismatch");
         assert!(!dest.exists());
         assert!(!part_path(&dest).exists());
@@ -676,7 +770,9 @@ pub mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("f.bin");
         std::fs::write(part_path(&dest), &b[..50_000]).unwrap();
-        let f = FileSpec::new(&url, &dest).sha1(Some(&sha1_of(&b))).size(Some(b.len() as u64));
+        let f = FileSpec::new(&url, &dest)
+            .sha1(Some(&sha1_of(&b)))
+            .size(Some(b.len() as u64));
         let p = Arc::new(Progress::default());
         let (ctl, _tx) = Control::standalone();
         engine().download_all(vec![f], &p, &ctl).await.unwrap();
@@ -692,7 +788,9 @@ pub mod tests {
         let dest = dir.path().join("f.bin");
         // garbage part file must be discarded, not appended to
         std::fs::write(part_path(&dest), vec![7u8; 30_000]).unwrap();
-        let f = FileSpec::new(&url, &dest).sha1(Some(&sha1_of(&b))).size(Some(b.len() as u64));
+        let f = FileSpec::new(&url, &dest)
+            .sha1(Some(&sha1_of(&b)))
+            .size(Some(b.len() as u64));
         let p = Arc::new(Progress::default());
         let (ctl, _tx) = Control::standalone();
         engine().download_all(vec![f], &p, &ctl).await.unwrap();
@@ -708,7 +806,10 @@ pub mod tests {
         let dest = dir.path().join("f.bin");
         let f = FileSpec::new(&url, &dest).sha1(Some(&sha1_of(&b)));
         let (ctl, _tx) = Control::standalone();
-        engine().download_all(vec![f], &Arc::new(Progress::default()), &ctl).await.unwrap();
+        engine()
+            .download_all(vec![f], &Arc::new(Progress::default()), &ctl)
+            .await
+            .unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b);
 
         let (bad, _) = serve(vec![], Mode::NotFound).await;
@@ -716,7 +817,10 @@ pub mod tests {
         let dest2 = dir.path().join("g.bin");
         let mut f = FileSpec::new(&bad, &dest2).sha1(Some(&sha1_of(&b)));
         f.urls.push(good);
-        engine().download_all(vec![f], &Arc::new(Progress::default()), &ctl).await.unwrap();
+        engine()
+            .download_all(vec![f], &Arc::new(Progress::default()), &ctl)
+            .await
+            .unwrap();
         assert_eq!(std::fs::read(&dest2).unwrap(), b);
     }
 
@@ -733,7 +837,10 @@ pub mod tests {
             tokio::time::sleep(Duration::from_millis(150)).await;
             c2.cancel();
         });
-        let err = engine().download_all(vec![f], &Arc::new(Progress::default()), &ctl).await.unwrap_err();
+        let err = engine()
+            .download_all(vec![f], &Arc::new(Progress::default()), &ctl)
+            .await
+            .unwrap_err();
         assert!(err.is_cancelled());
         assert!(!dest.exists());
         assert!(!part_path(&dest).exists());
@@ -745,7 +852,9 @@ pub mod tests {
         let (url, _) = serve(b.clone(), Mode::Slow).await;
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("f.bin");
-        let f = FileSpec::new(&url, &dest).sha1(Some(&sha1_of(&b))).size(Some(b.len() as u64));
+        let f = FileSpec::new(&url, &dest)
+            .sha1(Some(&sha1_of(&b)))
+            .size(Some(b.len() as u64));
         let (ctl, tx) = Control::standalone();
         let p = Arc::new(Progress::default());
         let e = Arc::new(engine());
@@ -754,7 +863,9 @@ pub mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         tx.send(true).unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let partial = std::fs::metadata(part_path(&d2)).map(|m| m.len()).unwrap_or(0);
+        let partial = std::fs::metadata(part_path(&d2))
+            .map(|m| m.len())
+            .unwrap_or(0);
         assert!(partial > 0 && partial < b.len() as u64, "partial={partial}");
         assert!(!dest.exists());
         tx.send(false).unwrap();
@@ -770,10 +881,15 @@ pub mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("f.bin");
         std::fs::write(&dest, &b).unwrap();
-        let mut f = FileSpec::new(&url, &dest).sha1(Some(&sha1_of(&b))).size(Some(b.len() as u64));
+        let mut f = FileSpec::new(&url, &dest)
+            .sha1(Some(&sha1_of(&b)))
+            .size(Some(b.len() as u64));
         f.verify_existing = true;
         let (ctl, _tx) = Control::standalone();
-        engine().download_all(vec![f.clone(), f], &Arc::new(Progress::default()), &ctl).await.unwrap();
+        engine()
+            .download_all(vec![f.clone(), f], &Arc::new(Progress::default()), &ctl)
+            .await
+            .unwrap();
         assert_eq!(hits.load(Ordering::SeqCst), 0);
     }
 }

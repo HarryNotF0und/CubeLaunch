@@ -65,12 +65,14 @@ function JobRow({ job }: { job: Job }) {
         <div className="grow" style={{ minWidth: 0 }}>
           <div className="row"><strong className="ellipsis">{job.title}</strong><span className={`badge ${job.state === "failed" ? "danger" : job.state === "done" ? "accent" : job.state === "paused" ? "warn" : ""}`}>{stateText[job.state]}</span></div>
           <div className="small muted">
-            {job.phase && active ? `${job.phase} · ` : ""}
-            {job.totalFiles > 0 && `${job.doneFiles}/${job.totalFiles} 个文件 · `}
-            {job.totalBytes > 0 && `${formatBytes(job.doneBytes)} / ${formatBytes(job.totalBytes)}`}
-            {job.state === "downloading" && job.speed > 0 && ` · ${formatSpeed(job.speed)}`}
-            {job.etaSecs != null && ` · 剩余约 ${formatDuration(job.etaSecs)}`}
-            {!active && ` · ${relativeTime(job.updatedAt)}`}
+            {[
+              active && job.phase,
+              job.totalFiles > 0 && `${job.doneFiles}/${job.totalFiles} 个文件`,
+              job.totalBytes > 0 && `${formatBytes(job.doneBytes)} / ${formatBytes(job.totalBytes)}`,
+              job.state === "downloading" && job.speed > 0 && formatSpeed(job.speed),
+              job.etaSecs != null && `剩余约 ${formatDuration(job.etaSecs)}`,
+              !active && relativeTime(job.updatedAt),
+            ].filter(Boolean).join(" · ")}
           </div>
         </div>
         {job.state === "downloading" || job.state === "queued" ? <Button size="sm" variant="ghost" busy={busy} onClick={() => act("pause")} aria-label="暂停"><Pause size={14} /> 暂停</Button> : null}

@@ -32,7 +32,13 @@ pub struct JobParams {
 }
 
 fn safe_file_name(n: &str) -> AppResult<&str> {
-    if n.is_empty() || n.contains('/') || n.contains('\\') || n.contains("..") || n.contains(':') || n.starts_with('.') {
+    if n.is_empty()
+        || n.contains('/')
+        || n.contains('\\')
+        || n.contains("..")
+        || n.contains(':')
+        || n.starts_with('.')
+    {
         return Err(AppError::new("invalid_meta", "内容文件名不安全，已拒绝").with_detail(n));
     }
     Ok(n)
@@ -40,11 +46,23 @@ fn safe_file_name(n: &str) -> AppResult<&str> {
 
 async fn fetch_versions(state: &AppState, items: &[JobItem]) -> AppResult<Vec<ContentVersion>> {
     let mut out = Vec::new();
-    let mr: Vec<String> = items.iter().filter(|i| i.source == "modrinth").map(|i| i.version_id.clone()).collect();
+    let mr: Vec<String> = items
+        .iter()
+        .filter(|i| i.source == "modrinth")
+        .map(|i| i.version_id.clone())
+        .collect();
     if !mr.is_empty() {
-        out.extend(modrinth::Modrinth::new(state.client()).versions_by_ids(&mr).await?);
+        out.extend(
+            modrinth::Modrinth::new(state.client())
+                .versions_by_ids(&mr)
+                .await?,
+        );
     }
-    let cf: Vec<u64> = items.iter().filter(|i| i.source == "curseforge").filter_map(|i| i.version_id.parse().ok()).collect();
+    let cf: Vec<u64> = items
+        .iter()
+        .filter(|i| i.source == "curseforge")
+        .filter_map(|i| i.version_id.parse().ok())
+        .collect();
     if !cf.is_empty() {
         let c = curseforge::CurseForge::new(state.client(), curseforge::api_key()?)?;
         out.extend(c.files(&cf).await?);
@@ -52,13 +70,20 @@ async fn fetch_versions(state: &AppState, items: &[JobItem]) -> AppResult<Vec<Co
     Ok(out)
 }
 
-pub async fn run_job(ctx: Arc<JobCtx>, state: Arc<AppState>, params: serde_json::Value) -> AppResult<()> {
+pub async fn run_job(
+    ctx: Arc<JobCtx>,
+    state: Arc<AppState>,
+    params: serde_json::Value,
+) -> AppResult<()> {
     let p: JobParams = serde_json::from_value(params)?;
     let inst = instance::get(&state.db, &p.instance_id)?;
     state.ensure_not_running(&inst.id)?;
     ctx.phase("获取文件信息");
     let versions = fetch_versions(&state, &p.items).await?;
-    let staging = state.paths.tmp_dir().join(format!("content-{}", uuid::Uuid::new_v4().simple()));
+    let staging = state
+        .paths
+        .tmp_dir()
+        .join(format!("content-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&staging)?;
     let r = install_versions(&ctx, &state, &inst, &p.items, &versions, &staging).await;
     let _ = std::fs::remove_dir_all(&staging);
@@ -66,7 +91,11 @@ pub async fn run_job(ctx: Arc<JobCtx>, state: Arc<AppState>, params: serde_json:
     r
 }
 
-pub async fn run_update_job(ctx: Arc<JobCtx>, state: Arc<AppState>, params: serde_json::Value) -> AppResult<()> {
+pub async fn run_update_job(
+    ctx: Arc<JobCtx>,
+    state: Arc<AppState>,
+    params: serde_json::Value,
+) -> AppResult<()> {
     run_job(ctx, state, params).await
 }
 
@@ -85,16 +114,28 @@ async fn install_versions(
             .iter()
             .find(|v| v.id == it.version_id)
             .ok_or_else(|| AppError::not_found(format!("找不到 {} 的版本信息", it.title)))?;
-        let f = v.primary_file().ok_or_else(|| AppError::new("invalid_meta", format!("{} 没有可下载的文件", it.title)))?;
+        let f = v.primary_file().ok_or_else(|| {
+            AppError::new("invalid_meta", format!("{} 没有可下载的文件", it.title))
+        })?;
         let url = f.url.clone().ok_or_else(|| {
-            AppError::new("manual_download", format!("{} 的作者不允许第三方启动器下载，请到官网手动下载后拖入启动器", it.title))
+            AppError::new(
+                "manual_download",
+                format!(
+                    "{} 的作者不允许第三方启动器下载，请到官网手动下载后拖入启动器",
+                    it.title
+                ),
+            )
         })?;
         if !crate::net::is_safe_download_url(&url) {
             return Err(AppError::new("invalid_meta", "内容下载地址不安全").with_detail(&url));
         }
         let name = safe_file_name(&f.file_name)?.to_string();
         let mut spec = FileSpec::new(url, staging.join(&name)).size(Some(f.size));
-        spec.hash = f.sha512.clone().map(Hash::Sha512).or_else(|| f.sha1.clone().map(Hash::sha1));
+        spec.hash = f
+            .sha512
+            .clone()
+            .map(Hash::Sha512)
+            .or_else(|| f.sha1.clone().map(Hash::sha1));
         files.push(spec);
         planned.push((it.clone(), v.clone(), f.clone(), name));
     }
@@ -108,13 +149,22 @@ async fn install_versions(
     for (it, v, f, name) in planned {
         let dir = local::folder(&state.paths, inst, &it.kind)?;
         std::fs::create_dir_all(&dir)?;
-        let recs: Vec<Installed> = if it.kind == "mod" { existing.clone() } else { local::scan(&state.db, &state.paths, inst, &it.kind)? };
+        let recs: Vec<Installed> = if it.kind == "mod" {
+            existing.clone()
+        } else {
+            local::scan(&state.db, &state.paths, inst, &it.kind)?
+        };
         // replace the currently installed version of the same project
-        if let Some(old) = recs.iter().find(|r| r.project_id.as_deref() == Some(it.project_id.as_str())) {
+        if let Some(old) = recs
+            .iter()
+            .find(|r| r.project_id.as_deref() == Some(it.project_id.as_str()))
+        {
             local::archive_for_rollback(&state.db, &state.paths, inst, old)?;
         }
         // an unrelated file with the same name: keep it as a backup, never silently overwrite
-        if let Some(clash) = recs.iter().find(|r| r.file_name == name && r.project_id.as_deref() != Some(it.project_id.as_str())) {
+        if let Some(clash) = recs.iter().find(|r| {
+            r.file_name == name && r.project_id.as_deref() != Some(it.project_id.as_str())
+        }) {
             local::archive_for_rollback(&state.db, &state.paths, inst, clash)?;
         }
         let dest = dir.join(&name);
@@ -160,30 +210,60 @@ type Planned = (JobItem, ContentVersion, ContentFile, String);
 /// other and the instance's existing mods. When a planned dependency violates a
 /// constraint, older versions of that dependency are tried (newest first). Nothing
 /// is moved into the instance if a conflict remains.
-async fn verify_declared_constraints(ctx: &JobCtx, state: &AppState, inst: &Instance, planned: &mut [Planned], staging: &std::path::Path) -> AppResult<()> {
+async fn verify_declared_constraints(
+    ctx: &JobCtx,
+    state: &AppState,
+    inst: &Instance,
+    planned: &mut [Planned],
+    staging: &std::path::Path,
+) -> AppResult<()> {
     use super::modmeta::{self, ModMeta};
     let mods_dir = local::folder(&state.paths, inst, "mod")?;
     let replaced: Vec<String> = planned.iter().map(|p| p.0.project_id.clone()).collect();
     let mut existing: Vec<ModMeta> = Vec::new();
     for r in local::scan(&state.db, &state.paths, inst, "mod")? {
-        if !r.enabled || r.project_id.as_ref().map(|p| replaced.contains(p)).unwrap_or(false) {
+        if !r.enabled
+            || r.project_id
+                .as_ref()
+                .map(|p| replaced.contains(p))
+                .unwrap_or(false)
+        {
             continue;
         }
         existing.extend(modmeta::read_jar(&mods_dir.join(&r.file_name)));
     }
     let b = builtins(inst);
     let staged_meta = |planned: &[Planned]| -> Vec<(usize, Vec<ModMeta>)> {
-        planned.iter().enumerate().filter(|(_, p)| p.0.kind == "mod").map(|(i, p)| (i, modmeta::read_jar(&staging.join(&p.3)))).collect()
+        planned
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.0.kind == "mod")
+            .map(|(i, p)| (i, modmeta::read_jar(&staging.join(&p.3))))
+            .collect()
     };
-    let relevant = |metas: &[(usize, Vec<ModMeta>)], all: &[ModMeta]| -> Vec<(modmeta::Violation, Option<usize>)> {
-        let staged_ids: HashMap<String, usize> = metas.iter().flat_map(|(i, ms)| ms.iter().map(move |m| (m.id.clone(), *i))).collect();
-        let staged_files: Vec<String> = metas.iter().flat_map(|(_, ms)| ms.iter().map(|m| m.file.clone())).collect();
+    let relevant = |metas: &[(usize, Vec<ModMeta>)],
+                    all: &[ModMeta]|
+     -> Vec<(modmeta::Violation, Option<usize>)> {
+        let staged_ids: HashMap<String, usize> = metas
+            .iter()
+            .flat_map(|(i, ms)| ms.iter().map(move |m| (m.id.clone(), *i)))
+            .collect();
+        let staged_files: Vec<String> = metas
+            .iter()
+            .flat_map(|(_, ms)| ms.iter().map(|m| m.file.clone()))
+            .collect();
         modmeta::check(all, &b)
             .into_iter()
             .filter(|v| v.kind != "missing")
             .filter_map(|v| {
                 // the planned item to change: the dependency if staged, else the mod declaring it
-                let target = staged_ids.get(&v.dep_id).copied().or_else(|| if staged_files.contains(&v.file) { staged_ids.get(&v.mod_id).copied() } else { None });
+                let target = staged_ids.get(&v.dep_id).copied().or_else(|| {
+                    if staged_files.contains(&v.file) {
+                        staged_ids.get(&v.mod_id).copied()
+                    } else {
+                        None
+                    }
+                });
                 if target.is_some() || staged_files.contains(&v.file) {
                     Some((v, target))
                 } else {
@@ -197,32 +277,67 @@ async fn verify_declared_constraints(ctx: &JobCtx, state: &AppState, inst: &Inst
     let mut tried: std::collections::HashSet<String> = std::collections::HashSet::new();
     for _round in 0..4 {
         let metas = staged_meta(planned);
-        let all: Vec<ModMeta> = existing.iter().cloned().chain(metas.iter().flat_map(|(_, m)| m.clone())).collect();
+        let all: Vec<ModMeta> = existing
+            .iter()
+            .cloned()
+            .chain(metas.iter().flat_map(|(_, m)| m.clone()))
+            .collect();
         let issues = relevant(&metas, &all);
         if issues.is_empty() {
             return Ok(());
         }
         // pick one planned item to swap: prefer a dependency (not the requested root)
-        let Some((viol, Some(idx))) = issues.iter().find(|(_, t)| t.map(|i| planned[i].0.dependency_of.is_some()).unwrap_or(false)).cloned().or_else(|| issues.first().cloned()) else {
+        let Some((viol, Some(idx))) = issues
+            .iter()
+            .find(|(_, t)| {
+                t.map(|i| planned[i].0.dependency_of.is_some())
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .or_else(|| issues.first().cloned())
+        else {
             break;
         };
         let item = planned[idx].0.clone();
         if item.source != "modrinth" || !tried.insert(item.project_id.clone()) {
             break;
         }
-        ctx.installing(format!("为满足 {} 的要求，正在查找合适的 {} 版本", viol.mod_name, item.title));
+        ctx.installing(format!(
+            "为满足 {} 的要求，正在查找合适的 {} 版本",
+            viol.mod_name, item.title
+        ));
         let mut candidates = mr.versions(&item.project_id, &filter).await?;
         candidates.sort_by(|a, b| b.date_published.cmp(&a.date_published));
         let mut fixed = false;
-        for cand in candidates.into_iter().filter(|c| c.id != item.version_id).take(10) {
+        for cand in candidates
+            .into_iter()
+            .filter(|c| c.id != item.version_id)
+            .take(10)
+        {
             ctx.check()?;
-            let Some(f) = cand.primary_file().cloned() else { continue };
-            let (Some(url), Ok(name)) = (f.url.clone(), safe_file_name(&f.file_name).map(String::from)) else { continue };
+            let Some(f) = cand.primary_file().cloned() else {
+                continue;
+            };
+            let (Some(url), Ok(name)) = (
+                f.url.clone(),
+                safe_file_name(&f.file_name).map(String::from),
+            ) else {
+                continue;
+            };
             let dest = staging.join("alt").join(&name);
             let mut spec = FileSpec::new(url, &dest).size(Some(f.size));
-            spec.hash = f.sha512.clone().map(Hash::Sha512).or_else(|| f.sha1.clone().map(Hash::sha1));
-            ctx.job.progress.total_bytes.fetch_add(f.size, std::sync::atomic::Ordering::Relaxed);
-            ctx.engine().download_one(&spec, &ctx.job.progress, &ctx.control()).await?;
+            spec.hash = f
+                .sha512
+                .clone()
+                .map(Hash::Sha512)
+                .or_else(|| f.sha1.clone().map(Hash::sha1));
+            ctx.job
+                .progress
+                .total_bytes
+                .fetch_add(f.size, std::sync::atomic::Ordering::Relaxed);
+            ctx.engine()
+                .download_one(&spec, &ctx.job.progress, &ctx.control())
+                .await?;
             // test with the candidate in place (original stays staged until accepted)
             if planned.iter().any(|p| p.3 == name) {
                 continue;
@@ -234,8 +349,14 @@ async fn verify_declared_constraints(ctx: &JobCtx, state: &AppState, inst: &Inst
             trial[idx].3 = name.clone();
             trial[idx].0.version_id = cand.id.clone();
             let tm = staged_meta(&trial);
-            let tall: Vec<ModMeta> = existing.iter().cloned().chain(tm.iter().flat_map(|(_, m)| m.clone())).collect();
-            let still = relevant(&tm, &tall).into_iter().any(|(_, t)| t == Some(idx));
+            let tall: Vec<ModMeta> = existing
+                .iter()
+                .cloned()
+                .chain(tm.iter().flat_map(|(_, m)| m.clone()))
+                .collect();
+            let still = relevant(&tm, &tall)
+                .into_iter()
+                .any(|(_, t)| t == Some(idx));
             if still {
                 let _ = std::fs::remove_file(staging.join(&name));
             } else {
@@ -251,14 +372,25 @@ async fn verify_declared_constraints(ctx: &JobCtx, state: &AppState, inst: &Inst
         }
     }
     let metas = staged_meta(planned);
-    let all: Vec<ModMeta> = existing.iter().cloned().chain(metas.iter().flat_map(|(_, m)| m.clone())).collect();
+    let all: Vec<ModMeta> = existing
+        .iter()
+        .cloned()
+        .chain(metas.iter().flat_map(|(_, m)| m.clone()))
+        .collect();
     let issues = relevant(&metas, &all);
     if issues.is_empty() {
         return Ok(());
     }
     Err(AppError::new(
         "constraint_conflict",
-        format!("模组声明的依赖版本不满足，已取消安装：{}", issues.iter().map(|(v, _)| v.describe()).collect::<Vec<_>>().join("；")),
+        format!(
+            "模组声明的依赖版本不满足，已取消安装：{}",
+            issues
+                .iter()
+                .map(|(v, _)| v.describe())
+                .collect::<Vec<_>>()
+                .join("；")
+        ),
     ))
 }
 
@@ -287,19 +419,38 @@ pub struct ShaderRuntime {
 /// project id count as installed; file-name guesses are reported as a note.
 pub async fn shader_runtime(state: &AppState, inst: &Instance) -> AppResult<ShaderRuntime> {
     let mods = local::scan(&state.db, &state.paths, inst, "mod")?;
-    let has = |id: &str| mods.iter().any(|m| m.enabled && m.project_id.as_deref() == Some(id));
+    let has = |id: &str| {
+        mods.iter()
+            .any(|m| m.enabled && m.project_id.as_deref() == Some(id))
+    };
     if has(IRIS) {
-        return Ok(ShaderRuntime { installed: Some("iris".into()), shader_loaders: vec!["iris".into()], suggestion: None, note: "已安装 Iris，在游戏内“视频设置 → 光影包”中选择光影即可启用".into() });
+        return Ok(ShaderRuntime {
+            installed: Some("iris".into()),
+            shader_loaders: vec!["iris".into()],
+            suggestion: None,
+            note: "已安装 Iris，在游戏内“视频设置 → 光影包”中选择光影即可启用".into(),
+        });
     }
     if has(OCULUS) {
-        return Ok(ShaderRuntime { installed: Some("oculus".into()), shader_loaders: vec!["iris".into()], suggestion: None, note: "已安装 Oculus（兼容 Iris 光影），在游戏内“视频设置 → 光影包”中启用".into() });
+        return Ok(ShaderRuntime {
+            installed: Some("oculus".into()),
+            shader_loaders: vec!["iris".into()],
+            suggestion: None,
+            note: "已安装 Oculus（兼容 Iris 光影），在游戏内“视频设置 → 光影包”中启用".into(),
+        });
     }
     if inst.optifine.is_some() {
-        return Ok(ShaderRuntime { installed: Some("optifine".into()), shader_loaders: vec!["optifine".into()], suggestion: None, note: "已安装 OptiFine，在游戏内“视频设置 → 光影”中启用".into() });
+        return Ok(ShaderRuntime {
+            installed: Some("optifine".into()),
+            shader_loaders: vec!["optifine".into()],
+            suggestion: None,
+            note: "已安装 OptiFine，在游戏内“视频设置 → 光影”中启用".into(),
+        });
     }
     let guessed = mods.iter().any(|m| {
         let n = m.file_name.to_lowercase();
-        m.project_id.is_none() && (n.contains("iris") || n.contains("oculus") || n.contains("optifine"))
+        m.project_id.is_none()
+            && (n.contains("iris") || n.contains("oculus") || n.contains("optifine"))
     });
     let mr = modrinth::Modrinth::new(state.client());
     let candidate = match inst.loader.as_str() {
@@ -310,22 +461,41 @@ pub async fn shader_runtime(state: &AppState, inst: &Instance) -> AppResult<Shad
     let mut suggestion = None;
     let mut note;
     if let Some((pid, title)) = candidate {
-        let f = VersionFilter { game_version: Some(inst.mc_version.clone()), loaders: compatible_mod_loaders(&inst.loader, &inst.mc_version) };
+        let f = VersionFilter {
+            game_version: Some(inst.mc_version.clone()),
+            loaders: compatible_mod_loaders(&inst.loader, &inst.mc_version),
+        };
         match mr.versions(pid, &f).await {
             Ok(v) if !v.is_empty() => {
                 suggestion = Some((pid.to_string(), title.to_string()));
-                note = format!("当前实例没有光影运行环境，建议安装 {title}（Modrinth 上有兼容 {} 的版本）", inst.mc_version);
+                note = format!(
+                    "当前实例没有光影运行环境，建议安装 {title}（Modrinth 上有兼容 {} 的版本）",
+                    inst.mc_version
+                );
             }
-            Ok(_) => note = format!("{title} 没有兼容 {} / {} 的版本，当前实例可能无法使用光影", inst.mc_version, crate::meta::loaders::loader_display(&inst.loader)),
+            Ok(_) => {
+                note = format!(
+                    "{title} 没有兼容 {} / {} 的版本，当前实例可能无法使用光影",
+                    inst.mc_version,
+                    crate::meta::loaders::loader_display(&inst.loader)
+                )
+            }
             Err(e) => note = format!("无法检查光影运行环境：{}", e.message),
         }
     } else {
         note = "原版实例无法加载光影包。可安装 Fabric + Iris，或使用 OptiFine".into();
     }
     if guessed {
-        note.push_str("。注意：mods 中有疑似光影模组的本地文件，但无法可靠识别，请使用“识别本地文件”确认");
+        note.push_str(
+            "。注意：mods 中有疑似光影模组的本地文件，但无法可靠识别，请使用“识别本地文件”确认",
+        );
     }
-    Ok(ShaderRuntime { installed: None, shader_loaders: vec![], suggestion, note })
+    Ok(ShaderRuntime {
+        installed: None,
+        shader_loaders: vec![],
+        suggestion,
+        note,
+    })
 }
 
 #[cfg(test)]

@@ -8,7 +8,8 @@ const SERVICE: &str = "CubeLaunch";
 const CHUNK: usize = 1000;
 
 fn entry(key: &str) -> AppResult<keyring::Entry> {
-    keyring::Entry::new(SERVICE, key).map_err(|e| AppError::new("secret_store", "无法访问系统凭据存储").with_detail(e))
+    keyring::Entry::new(SERVICE, key)
+        .map_err(|e| AppError::new("secret_store", "无法访问系统凭据存储").with_detail(e))
 }
 
 pub fn set(key: &str, value: &str) -> AppResult<()> {
@@ -31,7 +32,10 @@ pub fn get(key: &str) -> AppResult<Option<String>> {
         Err(keyring::Error::NoEntry) => return Ok(None),
         Err(e) => return Err(AppError::new("secret_store", "无法读取系统凭据存储").with_detail(e)),
     };
-    let Some(n) = head.strip_prefix("chunks:").and_then(|n| n.parse::<usize>().ok()) else {
+    let Some(n) = head
+        .strip_prefix("chunks:")
+        .and_then(|n| n.parse::<usize>().ok())
+    else {
         return Ok(Some(head));
     };
     let mut out = String::new();
@@ -46,12 +50,14 @@ pub fn get(key: &str) -> AppResult<Option<String>> {
 
 pub fn delete(key: &str) -> AppResult<()> {
     if let Ok(e) = entry(key) {
-        if let Ok(h) = e.get_password() {
-            if let Some(n) = h.strip_prefix("chunks:").and_then(|n| n.parse::<usize>().ok()) {
-                for i in 0..n {
-                    if let Ok(c) = entry(&format!("{key}#{i}")) {
-                        let _ = c.delete_credential();
-                    }
+        if let Ok(h) = e.get_password()
+            && let Some(n) = h
+                .strip_prefix("chunks:")
+                .and_then(|n| n.parse::<usize>().ok())
+        {
+            for i in 0..n {
+                if let Ok(c) = entry(&format!("{key}#{i}")) {
+                    let _ = c.delete_credential();
                 }
             }
         }

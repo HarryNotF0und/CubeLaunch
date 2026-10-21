@@ -61,7 +61,7 @@ export function Overview({ inst }: { inst: Instance }) {
 
 function IntegrityView({ inst, r, onFixed }: { inst: Instance; r: Awaited<ReturnType<typeof api.checkIntegrity>>; onFixed: () => void }) {
   const { run, busy } = useAction();
-  const ok = r.filesOk && !r.missingDependencies.length && !r.duplicateMods.length && !r.wrongLoader.length && !r.manualDownloads.length;
+  const ok = r.filesOk && !r.missingDependencies.length && !r.duplicateMods.length && !r.wrongLoader.length && !r.declaredConflicts.length && !r.manualDownloads.length;
   if (ok) return <Notice kind="success" title="没有发现问题">游戏文件完整；已识别模组的必需前置均已安装。（手动添加且未识别的模组无法检查依赖）</Notice>;
   return (
     <div className="col" style={{ gap: 8 }}>
@@ -70,6 +70,11 @@ function IntegrityView({ inst, r, onFixed }: { inst: Instance; r: Awaited<Return
         <Notice kind="warn" title="缺少前置模组">
           <ul style={{ margin: "4px 0", paddingLeft: 18 }}>{r.missingDependencies.map((m) => <li key={m}>{m}</li>)}</ul>
           <Button size="sm" busy={busy} onClick={async () => { const j = await run(() => api.fixDependencies(inst.id)); if (j !== undefined) { useApp.getState().toast({ kind: "info", title: j ? "已开始安装缺失的前置" : "没有可自动安装的前置" }); onFixed(); } }}>自动安装缺失前置</Button>
+        </Notice>
+      )}
+      {r.declaredConflicts.length > 0 && (
+        <Notice kind="warn" title="模组声明的依赖不满足（来自模组文件内的元数据）">
+          <ul style={{ margin: "4px 0", paddingLeft: 18 }}>{r.declaredConflicts.map((m) => <li key={m}>{m}</li>)}</ul>
         </Notice>
       )}
       {r.duplicateMods.length > 0 && <Notice kind="warn" title="重复的模组">{r.duplicateMods.join("；")}</Notice>}

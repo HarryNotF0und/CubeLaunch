@@ -2,7 +2,7 @@
 //! user dropped in manually are listed as `local` until a SHA-1 match on Modrinth
 //! identifies them; nothing is labelled as an online project without that match.
 
-use crate::db::{now, Db};
+use crate::db::{Db, now};
 use crate::error::{AppError, AppResult};
 use crate::instance::Instance;
 use crate::paths::Paths;
@@ -79,7 +79,13 @@ pub fn records(db: &Db, instance_id: &str, kind: Option<&str>) -> AppResult<Vec<
 }
 
 pub fn get(db: &Db, id: i64) -> AppResult<Installed> {
-    db.conn().query_row(&format!("SELECT {COLS} FROM content WHERE id=?1"), [id], row).map_err(|_| AppError::not_found("内容记录不存在"))
+    db.conn()
+        .query_row(
+            &format!("SELECT {COLS} FROM content WHERE id=?1"),
+            [id],
+            row,
+        )
+        .map_err(|_| AppError::not_found("内容记录不存在"))
 }
 
 pub fn insert(db: &Db, r: &Installed) -> AppResult<i64> {
@@ -108,15 +114,24 @@ pub fn insert(db: &Db, r: &Installed) -> AppResult<i64> {
             r.installed_at
         ],
     )?;
-    Ok(conn.query_row("SELECT id FROM content WHERE instance_id=?1 AND kind=?2 AND file_name=?3", params![r.instance_id, r.kind, r.file_name], |x| x.get(0))?)
+    Ok(conn.query_row(
+        "SELECT id FROM content WHERE instance_id=?1 AND kind=?2 AND file_name=?3",
+        params![r.instance_id, r.kind, r.file_name],
+        |x| x.get(0),
+    )?)
 }
 
 pub fn folder(paths: &Paths, inst: &Instance, kind: &str) -> AppResult<PathBuf> {
-    Ok(paths.game_dir(&inst.dir_name).join(super::folder_for(kind)?))
+    Ok(paths
+        .game_dir(&inst.dir_name)
+        .join(super::folder_for(kind)?))
 }
 
 fn is_content_file(kind: &str, name: &str, is_dir: bool) -> bool {
-    let n = name.strip_suffix(".disabled").unwrap_or(name).to_lowercase();
+    let n = name
+        .strip_suffix(".disabled")
+        .unwrap_or(name)
+        .to_lowercase();
     if n.starts_with('.') || n.ends_with(".part") {
         return false;
     }
@@ -145,7 +160,8 @@ pub fn scan(db: &Db, paths: &Paths, inst: &Instance, kind: &str) -> AppResult<Ve
     // remove records whose file vanished
     for r in &recs {
         if !on_disk.iter().any(|(n, ..)| n == &r.file_name) {
-            db.conn().execute("DELETE FROM content WHERE id=?1", [r.id])?;
+            db.conn()
+                .execute("DELETE FROM content WHERE id=?1", [r.id])?;
         }
     }
     recs.retain(|r| on_disk.iter().any(|(n, ..)| n == &r.file_name));
@@ -153,7 +169,10 @@ pub fn scan(db: &Db, paths: &Paths, inst: &Instance, kind: &str) -> AppResult<Ve
         match recs.iter_mut().find(|r| &r.file_name == name) {
             Some(r) => {
                 if r.enabled != *enabled {
-                    db.conn().execute("UPDATE content SET enabled=?2 WHERE id=?1", params![r.id, *enabled as i64])?;
+                    db.conn().execute(
+                        "UPDATE content SET enabled=?2 WHERE id=?1",
+                        params![r.id, *enabled as i64],
+                    )?;
                     r.enabled = *enabled;
                 }
                 r.is_dir = *is_dir;
@@ -189,17 +208,32 @@ pub fn scan(db: &Db, paths: &Paths, inst: &Instance, kind: &str) -> AppResult<Ve
             }
         }
     }
-    recs.sort_by_key(|r| r.title.clone().unwrap_or_else(|| r.file_name.clone()).to_lowercase());
+    recs.sort_by_key(|r| {
+        r.title
+            .clone()
+            .unwrap_or_else(|| r.file_name.clone())
+            .to_lowercase()
+    });
     Ok(recs)
 }
 
 pub fn current_path(paths: &Paths, inst: &Instance, r: &Installed) -> AppResult<PathBuf> {
     let dir = folder(paths, inst, &r.kind)?;
-    let name = if r.enabled { r.file_name.clone() } else { format!("{}.disabled", r.file_name) };
+    let name = if r.enabled {
+        r.file_name.clone()
+    } else {
+        format!("{}.disabled", r.file_name)
+    };
     crate::paths::safe_join(&dir, &name).ok_or_else(|| AppError::invalid("文件名无效"))
 }
 
-pub fn set_enabled(db: &Db, paths: &Paths, inst: &Instance, id: i64, enabled: bool) -> AppResult<()> {
+pub fn set_enabled(
+    db: &Db,
+    paths: &Paths,
+    inst: &Instance,
+    id: i64,
+    enabled: bool,
+) -> AppResult<()> {
     let r = get(db, id)?;
     if r.instance_id != inst.id {
         return Err(AppError::invalid("内容不属于该实例"));
@@ -212,10 +246,16 @@ pub fn set_enabled(db: &Db, paths: &Paths, inst: &Instance, id: i64, enabled: bo
     to_rec.enabled = enabled;
     let to = current_path(paths, inst, &to_rec)?;
     if to.exists() {
-        return Err(AppError::new("conflict", "目标文件名已存在，请先处理重复文件"));
+        return Err(AppError::new(
+            "conflict",
+            "目标文件名已存在，请先处理重复文件",
+        ));
     }
     std::fs::rename(&from, &to)?;
-    db.conn().execute("UPDATE content SET enabled=?2 WHERE id=?1", params![id, enabled as i64])?;
+    db.conn().execute(
+        "UPDATE content SET enabled=?2 WHERE id=?1",
+        params![id, enabled as i64],
+    )?;
     Ok(())
 }
 
@@ -235,7 +275,12 @@ pub fn remove(db: &Db, paths: &Paths, inst: &Instance, id: i64) -> AppResult<()>
 }
 
 /// Move a file into the instance's content backup folder and record it for rollback.
-pub fn archive_for_rollback(db: &Db, paths: &Paths, inst: &Instance, r: &Installed) -> AppResult<()> {
+pub fn archive_for_rollback(
+    db: &Db,
+    paths: &Paths,
+    inst: &Instance,
+    r: &Installed,
+) -> AppResult<()> {
     let src = current_path(paths, inst, r)?;
     if !src.is_file() {
         return Ok(());
@@ -251,7 +296,8 @@ pub fn archive_for_rollback(db: &Db, paths: &Paths, inst: &Instance, r: &Install
             params![inst.id, r.kind, pid, r.file_name, dest.to_string_lossy(), r.version_id, r.version_number, r.source, r.sha1, r.sha512, now()],
         )?;
     }
-    db.conn().execute("DELETE FROM content WHERE id=?1", [r.id])?;
+    db.conn()
+        .execute("DELETE FROM content WHERE id=?1", [r.id])?;
     Ok(())
 }
 
@@ -272,7 +318,13 @@ pub fn history(db: &Db, instance_id: &str, project_id: &str) -> AppResult<Vec<Hi
     )?;
     let v = st
         .query_map(params![instance_id, project_id], |r| {
-            Ok(HistoryEntry { id: r.get(0)?, project_id: r.get(1)?, file_name: r.get(2)?, version_number: r.get(3)?, replaced_at: r.get(4)? })
+            Ok(HistoryEntry {
+                id: r.get(0)?,
+                project_id: r.get(1)?,
+                file_name: r.get(2)?,
+                version_number: r.get(3)?,
+                replaced_at: r.get(4)?,
+            })
         })?
         .collect::<Result<_, _>>()?;
     Ok(v)
@@ -291,13 +343,16 @@ pub fn rollback(db: &Db, paths: &Paths, inst: &Instance, history_id: i64) -> App
     if !backup.is_file() || !backup.starts_with(paths.backups_dir(&inst.dir_name)) {
         return Err(AppError::not_found("历史版本文件已不存在"));
     }
-    let current: Option<Installed> = records(db, &inst.id, Some(&kind))?.into_iter().find(|r| r.project_id.as_deref() == Some(pid.as_str()));
+    let current: Option<Installed> = records(db, &inst.id, Some(&kind))?
+        .into_iter()
+        .find(|r| r.project_id.as_deref() == Some(pid.as_str()));
     if let Some(c) = &current {
         archive_for_rollback(db, paths, inst, c)?;
     }
     let dest = folder(paths, inst, &kind)?.join(&file_name);
     std::fs::rename(&backup, &dest)?;
-    db.conn().execute("DELETE FROM content_history WHERE id=?1", [history_id])?;
+    db.conn()
+        .execute("DELETE FROM content_history WHERE id=?1", [history_id])?;
     insert(
         db,
         &Installed {
@@ -330,14 +385,26 @@ pub fn file_exists(dir: &Path, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::instance::{create, NewInstance};
+    use crate::instance::{NewInstance, create};
 
     fn setup() -> (tempfile::TempDir, Db, Paths, Instance) {
         let d = tempfile::tempdir().unwrap();
         let paths = Paths::new(d.path());
         paths.ensure().unwrap();
         let db = Db::open_in_memory().unwrap();
-        let inst = create(&db, &paths, &NewInstance { name: "M".into(), mc_version: "1.21.1".into(), loader: "fabric".into(), loader_version: Some("0.17.2".into()), group: None, icon: None }).unwrap();
+        let inst = create(
+            &db,
+            &paths,
+            &NewInstance {
+                name: "M".into(),
+                mc_version: "1.21.1".into(),
+                loader: "fabric".into(),
+                loader_version: Some("0.17.2".into()),
+                group: None,
+                icon: None,
+            },
+        )
+        .unwrap();
         (d, db, paths, inst)
     }
 
@@ -394,6 +461,9 @@ mod tests {
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].version_number.as_deref(), Some("1"));
         // the newer version is now in history and can be restored again
-        assert_eq!(history(&db, &inst.id, "AANobbMI").unwrap()[0].file_name, "sodium-2.jar");
+        assert_eq!(
+            history(&db, &inst.id, "AANobbMI").unwrap()[0].file_name,
+            "sodium-2.jar"
+        );
     }
 }

@@ -24,14 +24,27 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub async fn manifest(state: &AppState, force: bool) -> AppResult<Manifest> {
-    let ttl = if force { Duration::ZERO } else { Duration::from_secs(10 * 60) };
-    net::cached_json(&state.client(), &state.paths.meta_cache_dir(), "version_manifest_v2", mojang::MANIFEST_URL, ttl).await
+    let ttl = if force {
+        Duration::ZERO
+    } else {
+        Duration::from_secs(10 * 60)
+    };
+    net::cached_json(
+        &state.client(),
+        &state.paths.meta_cache_dir(),
+        "version_manifest_v2",
+        mojang::MANIFEST_URL,
+        ttl,
+    )
+    .await
 }
 
 pub fn read_version(paths: &Paths, id: &str) -> AppResult<VersionJson> {
     let p = paths.version_json(id);
-    let bytes = std::fs::read(&p).map_err(|_| AppError::new("not_installed", format!("版本 {id} 尚未安装或文件缺失")))?;
-    serde_json::from_slice(&bytes).map_err(|e| AppError::new("parse", format!("版本 {id} 的描述文件已损坏")).with_detail(e))
+    let bytes = std::fs::read(&p)
+        .map_err(|_| AppError::new("not_installed", format!("版本 {id} 尚未安装或文件缺失")))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|e| AppError::new("parse", format!("版本 {id} 的描述文件已损坏")).with_detail(e))
 }
 
 /// Read a version and merge its `inheritsFrom` chain (max depth 5).
@@ -60,12 +73,16 @@ fn write_json_atomic(path: &Path, bytes: &[u8]) -> AppResult<()> {
 }
 
 /// Ensure the vanilla version JSON exists locally (verified against the manifest SHA-1).
-pub async fn ensure_vanilla_json(ctx: &JobCtx, state: &AppState, mc: &str) -> AppResult<VersionJson> {
+pub async fn ensure_vanilla_json(
+    ctx: &JobCtx,
+    state: &AppState,
+    mc: &str,
+) -> AppResult<VersionJson> {
     let path = state.paths.version_json(mc);
-    if path.exists() {
-        if let Ok(v) = read_version(&state.paths, mc) {
-            return Ok(v);
-        }
+    if path.exists()
+        && let Ok(v) = read_version(&state.paths, mc)
+    {
+        return Ok(v);
     }
     let m = manifest(state, false).await?;
     let entry = m
@@ -73,7 +90,10 @@ pub async fn ensure_vanilla_json(ctx: &JobCtx, state: &AppState, mc: &str) -> Ap
         .iter()
         .find(|v| v.id == mc)
         .ok_or_else(|| AppError::not_found(format!("官方版本列表中没有 Minecraft {mc}")))?;
-    ctx.download(vec![FileSpec::new(entry.url.clone(), path).sha1(entry.sha1.as_deref())]).await?;
+    ctx.download(vec![
+        FileSpec::new(entry.url.clone(), path).sha1(entry.sha1.as_deref()),
+    ])
+    .await?;
     read_version(&state.paths, mc)
 }
 
@@ -95,20 +115,34 @@ pub fn java_requirement(v: &VersionJson, inst: &Instance) -> java::JavaRequireme
         .as_ref()
         .and_then(|j| j.component.clone())
         .unwrap_or_else(|| component_for_major(major).to_string());
-    java::requirement(major, Some(comp), &inst.mc_version, &inst.loader, inst.optifine.is_some())
+    java::requirement(
+        major,
+        Some(comp),
+        &inst.mc_version,
+        &inst.loader,
+        inst.optifine.is_some(),
+    )
 }
 
 /// Pick a Java for the instance, downloading Mojang's runtime when nothing fits.
-pub async fn ensure_java(ctx: &JobCtx, state: &AppState, req: &java::JavaRequirement, preferred: Option<&str>) -> AppResult<JavaInstall> {
+pub async fn ensure_java(
+    ctx: &JobCtx,
+    state: &AppState,
+    req: &java::JavaRequirement,
+    preferred: Option<&str>,
+) -> AppResult<JavaInstall> {
     let env = Env::current();
     let list = state.java_list(false).await;
     let choice = java::select(&list, req, &env, preferred);
-    if let Some(j) = choice.java {
-        if java::is_compatible(&j, req) || preferred.is_some() {
-            return Ok(j);
-        }
+    if let Some(j) = choice.java
+        && (java::is_compatible(&j, req) || preferred.is_some())
+    {
+        return Ok(j);
     }
-    let comp = req.component.clone().unwrap_or_else(|| component_for_major(req.required_major).into());
+    let comp = req
+        .component
+        .clone()
+        .unwrap_or_else(|| component_for_major(req.required_major).into());
     ctx.phase(format!("下载 Java 运行时（{comp}）"));
     let plan = java::plan_runtime(&state.client(), &state.paths, &comp, &env).await?;
     ctx.download(plan.files.clone()).await?;
@@ -119,11 +153,20 @@ pub async fn ensure_java(ctx: &JobCtx, state: &AppState, req: &java::JavaRequire
 }
 
 /// Files needed to launch a resolved version.
-pub fn plan_version_files(paths: &Paths, v: &VersionJson, mc: &str, verify: bool) -> AppResult<Vec<FileSpec>> {
+pub fn plan_version_files(
+    paths: &Paths,
+    v: &VersionJson,
+    mc: &str,
+    verify: bool,
+) -> AppResult<Vec<FileSpec>> {
     let env = Env::current();
     let mut files = Vec::new();
     if let Some(client) = v.downloads.as_ref().and_then(|d| d.get("client")) {
-        files.push(FileSpec::new(client.url.clone(), paths.version_jar(mc)).sha1(client.sha1.as_deref()).size(client.size));
+        files.push(
+            FileSpec::new(client.url.clone(), paths.version_jar(mc))
+                .sha1(client.sha1.as_deref())
+                .size(client.size),
+        );
     }
     for lib in &v.libraries {
         for r in mojang::resolve_library(lib, &env) {
@@ -133,20 +176,33 @@ pub fn plan_version_files(paths: &Paths, v: &VersionJson, mc: &str, verify: bool
             if !net::is_safe_download_url(&r.url) && !r.url.starts_with("http://") {
                 return Err(AppError::new("invalid_meta", "库文件下载地址无效").with_detail(&r.url));
             }
-            let url = r.url.replacen("http://files.minecraftforge.net/maven/", "https://maven.minecraftforge.net/", 1);
-            let dest = crate::paths::safe_join(&paths.libraries_dir(), &r.path)
-                .ok_or_else(|| AppError::new("invalid_meta", "库文件路径非法").with_detail(&r.path))?;
-            files.push(FileSpec::new(url, dest).sha1(r.sha1.as_deref()).size(r.size));
-        }
-    }
-    if let Some(lc) = v.logging.as_ref().and_then(|l| l.client.as_ref()) {
-        if let Some(id) = &lc.file.id {
+            let url = r.url.replacen(
+                "http://files.minecraftforge.net/maven/",
+                "https://maven.minecraftforge.net/",
+                1,
+            );
+            let dest =
+                crate::paths::safe_join(&paths.libraries_dir(), &r.path).ok_or_else(|| {
+                    AppError::new("invalid_meta", "库文件路径非法").with_detail(&r.path)
+                })?;
             files.push(
-                FileSpec::new(lc.file.url.clone(), paths.assets_dir().join("log_configs").join(id))
-                    .sha1(lc.file.sha1.as_deref())
-                    .size(lc.file.size),
+                FileSpec::new(url, dest)
+                    .sha1(r.sha1.as_deref())
+                    .size(r.size),
             );
         }
+    }
+    if let Some(lc) = v.logging.as_ref().and_then(|l| l.client.as_ref())
+        && let Some(id) = &lc.file.id
+    {
+        files.push(
+            FileSpec::new(
+                lc.file.url.clone(),
+                paths.assets_dir().join("log_configs").join(id),
+            )
+            .sha1(lc.file.sha1.as_deref())
+            .size(lc.file.size),
+        );
     }
     if verify {
         for f in &mut files {
@@ -165,10 +221,22 @@ fn apply_mirror(files: &mut [FileSpec], dl: &crate::settings::DownloadSettings) 
 }
 
 /// Download the asset index, then plan objects.
-pub async fn plan_assets(ctx: &JobCtx, paths: &Paths, v: &VersionJson, verify: bool) -> AppResult<(Vec<FileSpec>, Option<AssetIndex>)> {
-    let Some(ai) = &v.asset_index else { return Ok((vec![], None)) };
-    let idx_path = paths.assets_dir().join("indexes").join(format!("{}.json", ai.id));
-    let mut spec = FileSpec::new(ai.url.clone(), &idx_path).sha1(ai.sha1.as_deref()).size(ai.size);
+pub async fn plan_assets(
+    ctx: &JobCtx,
+    paths: &Paths,
+    v: &VersionJson,
+    verify: bool,
+) -> AppResult<(Vec<FileSpec>, Option<AssetIndex>)> {
+    let Some(ai) = &v.asset_index else {
+        return Ok((vec![], None));
+    };
+    let idx_path = paths
+        .assets_dir()
+        .join("indexes")
+        .join(format!("{}.json", ai.id));
+    let mut spec = FileSpec::new(ai.url.clone(), &idx_path)
+        .sha1(ai.sha1.as_deref())
+        .size(ai.size);
     spec.verify_existing = true;
     ctx.download(vec![spec]).await?;
     let index: AssetIndex = serde_json::from_slice(&std::fs::read(&idx_path)?)?;
@@ -178,9 +246,12 @@ pub async fn plan_assets(ctx: &JobCtx, paths: &Paths, v: &VersionJson, verify: b
         .values()
         .map(|o| {
             let rel = o.rel_path();
-            let mut f = FileSpec::new(format!("{}/{}", mojang::RESOURCES_URL, rel), objects.join(&rel))
-                .sha1(Some(&o.hash))
-                .size(Some(o.size));
+            let mut f = FileSpec::new(
+                format!("{}/{}", mojang::RESOURCES_URL, rel),
+                objects.join(&rel),
+            )
+            .sha1(Some(&o.hash))
+            .size(Some(o.size));
             f.verify_existing = verify;
             f
         })
@@ -189,14 +260,25 @@ pub async fn plan_assets(ctx: &JobCtx, paths: &Paths, v: &VersionJson, verify: b
 }
 
 /// Copy assets into the legacy virtual layout (pre-1.7.3) when needed.
-pub fn materialize_legacy_assets(paths: &Paths, index: &AssetIndex, game_dir: &Path, asset_id: &str) -> AppResult<()> {
+pub fn materialize_legacy_assets(
+    paths: &Paths,
+    index: &AssetIndex,
+    game_dir: &Path,
+    asset_id: &str,
+) -> AppResult<()> {
     if !index.is_virtual && !index.map_to_resources {
         return Ok(());
     }
-    let target = if index.map_to_resources { game_dir.join("resources") } else { paths.assets_dir().join("virtual").join(asset_id) };
+    let target = if index.map_to_resources {
+        game_dir.join("resources")
+    } else {
+        paths.assets_dir().join("virtual").join(asset_id)
+    };
     let objects = paths.assets_dir().join("objects");
     for (name, o) in &index.objects {
-        let Some(dest) = crate::paths::safe_join(&target, name) else { continue };
+        let Some(dest) = crate::paths::safe_join(&target, name) else {
+            continue;
+        };
         if dest.exists() {
             continue;
         }
@@ -241,15 +323,27 @@ pub struct InstallParams {
     pub verify: bool,
 }
 
-pub async fn install_instance(ctx: Arc<JobCtx>, state: Arc<AppState>, p: InstallParams) -> AppResult<()> {
+pub async fn install_instance(
+    ctx: Arc<JobCtx>,
+    state: Arc<AppState>,
+    p: InstallParams,
+) -> AppResult<()> {
     let inst = instance::get(&state.db, &p.instance_id)?;
     state.ensure_not_running(&inst.id)?;
     instance::set_install_state(&state.db, &inst.id, "installing", None)?;
     let r = install_inner(&ctx, &state, &inst, p.verify).await;
     match &r {
-        Ok(version_id) => instance::set_install_state(&state.db, &inst.id, "ready", Some(version_id))?,
+        Ok(version_id) => {
+            instance::set_install_state(&state.db, &inst.id, "ready", Some(version_id))?
+        }
         Err(e) => {
-            let st = if e.is_cancelled() && inst.version_id.is_none() { "pending" } else if inst.version_id.is_some() { "ready" } else { "broken" };
+            let st = if e.is_cancelled() && inst.version_id.is_none() {
+                "pending"
+            } else if inst.version_id.is_some() {
+                "ready"
+            } else {
+                "broken"
+            };
             instance::set_install_state(&state.db, &inst.id, st, None)?;
         }
     }
@@ -257,7 +351,12 @@ pub async fn install_instance(ctx: Arc<JobCtx>, state: Arc<AppState>, p: Install
     r.map(|_| ())
 }
 
-async fn install_inner(ctx: &JobCtx, state: &AppState, inst: &Instance, verify: bool) -> AppResult<String> {
+async fn install_inner(
+    ctx: &JobCtx,
+    state: &AppState,
+    inst: &Instance,
+    verify: bool,
+) -> AppResult<String> {
     let paths = &state.paths;
     let dl = state.settings().download;
     ctx.phase("获取版本信息");
@@ -273,7 +372,11 @@ async fn install_inner(ctx: &JobCtx, state: &AppState, inst: &Instance, verify: 
     let mut forge_prep = None;
     let version_id = match inst.loader.as_str() {
         "vanilla" => match &inst.optifine {
-            Some(ed) if paths.version_json(&crate::optifine::version_id(&inst.mc_version, ed)).exists() => {
+            Some(ed)
+                if paths
+                    .version_json(&crate::optifine::version_id(&inst.mc_version, ed))
+                    .exists() =>
+            {
                 crate::optifine::version_id(&inst.mc_version, ed)
             }
             _ => inst.mc_version.clone(),
@@ -281,19 +384,43 @@ async fn install_inner(ctx: &JobCtx, state: &AppState, inst: &Instance, verify: 
         "fabric" => {
             let lv = inst.loader_version.as_deref().ctx("缺少 Fabric 版本")?;
             ctx.phase("获取 Fabric 版本信息");
-            loaders::check_compat(&state.client(), &paths.meta_cache_dir(), "fabric", &inst.mc_version, lv).await?;
-            let bytes = net::fetch_bytes(&state.client(), &loaders::fabric_profile_url(&inst.mc_version, lv)).await?;
+            loaders::check_compat(
+                &state.client(),
+                &paths.meta_cache_dir(),
+                "fabric",
+                &inst.mc_version,
+                lv,
+            )
+            .await?;
+            let bytes = net::fetch_bytes(
+                &state.client(),
+                &loaders::fabric_profile_url(&inst.mc_version, lv),
+            )
+            .await?;
             let v: VersionJson = serde_json::from_slice(&bytes)?;
             if v.inherits_from.as_deref() != Some(inst.mc_version.as_str()) {
-                return Err(AppError::new("invalid_meta", "Fabric 返回的版本信息与所选 Minecraft 版本不一致"));
+                return Err(AppError::new(
+                    "invalid_meta",
+                    "Fabric 返回的版本信息与所选 Minecraft 版本不一致",
+                ));
             }
             write_json_atomic(&paths.version_json(&v.id), &bytes)?;
             v.id
         }
         "forge" | "neoforge" => {
             let lv = inst.loader_version.as_deref().ctx("缺少加载器版本")?;
-            ctx.phase(format!("获取 {} 安装器", loaders::loader_display(&inst.loader)));
-            loaders::check_compat(&state.client(), &paths.meta_cache_dir(), &inst.loader, &inst.mc_version, lv).await?;
+            ctx.phase(format!(
+                "获取 {} 安装器",
+                loaders::loader_display(&inst.loader)
+            ));
+            loaders::check_compat(
+                &state.client(),
+                &paths.meta_cache_dir(),
+                &inst.loader,
+                &inst.mc_version,
+                lv,
+            )
+            .await?;
             let prep = prepare_forge(ctx, state, &inst.loader, &inst.mc_version, lv).await?;
             let id = prep.version_id.clone();
             forge_prep = Some(prep);
@@ -344,7 +471,11 @@ pub fn verify_libraries_present(paths: &Paths, v: &VersionJson) -> AppResult<()>
     if missing.is_empty() {
         Ok(())
     } else {
-        Err(AppError::new("incomplete", format!("缺少 {} 个必需文件，请使用“修复”重新补全", missing.len())).with_detail(missing.join(", ")))
+        Err(AppError::new(
+            "incomplete",
+            format!("缺少 {} 个必需文件，请使用“修复”重新补全", missing.len()),
+        )
+        .with_detail(missing.join(", ")))
     }
 }
 
@@ -408,15 +539,34 @@ pub struct ForgePrep {
 }
 
 async fn fetch_sha1(client: &reqwest::Client, url: &str) -> Option<String> {
-    let b = net::fetch_bytes(client, &format!("{url}.sha1")).await.ok()?;
-    let s = String::from_utf8_lossy(&b).trim().split_whitespace().next()?.to_lowercase();
+    let b = net::fetch_bytes(client, &format!("{url}.sha1"))
+        .await
+        .ok()?;
+    let s = String::from_utf8_lossy(&b)
+        .split_whitespace()
+        .next()?
+        .to_lowercase();
     (s.len() == 40 && s.chars().all(|c| c.is_ascii_hexdigit())).then_some(s)
 }
 
-pub async fn prepare_forge(ctx: &JobCtx, state: &AppState, loader: &str, mc: &str, lv: &str) -> AppResult<ForgePrep> {
+pub async fn prepare_forge(
+    ctx: &JobCtx,
+    state: &AppState,
+    loader: &str,
+    mc: &str,
+    lv: &str,
+) -> AppResult<ForgePrep> {
     let paths = &state.paths;
-    let url = if loader == "forge" { loaders::forge_installer_url(mc, lv) } else { loaders::neoforge_installer_url(mc, lv) };
-    let file_name = url.rsplit('/').next().unwrap_or("installer.jar").to_string();
+    let url = if loader == "forge" {
+        loaders::forge_installer_url(mc, lv)
+    } else {
+        loaders::neoforge_installer_url(mc, lv)
+    };
+    let file_name = url
+        .rsplit('/')
+        .next()
+        .unwrap_or("installer.jar")
+        .to_string();
     let installer = paths.cache_dir().join("installers").join(&file_name);
     let sha1 = fetch_sha1(&state.client(), &url).await;
     let mut spec = FileSpec::new(url.clone(), &installer).sha1(sha1.as_deref());
@@ -424,16 +574,22 @@ pub async fn prepare_forge(ctx: &JobCtx, state: &AppState, loader: &str, mc: &st
     ctx.download(vec![spec]).await?;
 
     let inst_path = installer.clone();
-    let profile_bytes = tokio::task::spawn_blocking(move || archive::read_entry(&inst_path, "install_profile.json"))
-        .await
-        .map_err(|e| AppError::new("internal", "读取安装器失败").with_detail(e))??
-        .ctx("安装器中缺少 install_profile.json，文件可能损坏")?;
+    let profile_bytes = tokio::task::spawn_blocking(move || {
+        archive::read_entry(&inst_path, "install_profile.json")
+    })
+    .await
+    .map_err(|e| AppError::new("internal", "读取安装器失败").with_detail(e))??
+    .ctx("安装器中缺少 install_profile.json，文件可能损坏")?;
     let profile: InstallProfile = serde_json::from_slice(&profile_bytes)?;
 
     // Legacy installer: versionInfo embedded, universal jar inside the installer root.
     if let (Some(vi), Some(li)) = (&profile.version_info, &profile.install) {
         let mut vj = vi.clone();
-        let id = vj.get("id").and_then(|x| x.as_str()).ctx("旧版安装器缺少版本 ID")?.to_string();
+        let id = vj
+            .get("id")
+            .and_then(|x| x.as_str())
+            .ctx("旧版安装器缺少版本 ID")?
+            .to_string();
         if vj.get("inheritsFrom").is_none() {
             vj["inheritsFrom"] = serde_json::Value::String(mc.to_string());
         }
@@ -445,16 +601,28 @@ pub async fn prepare_forge(ctx: &JobCtx, state: &AppState, loader: &str, mc: &st
         let lib_path = mojang::maven_path(&li.path).ctx("旧版安装器的库坐标无效")?;
         let out = paths.libraries_dir().join(lib_path);
         archive::extract_entry(&installer, &li.file_path, &out)?;
-        return Ok(ForgePrep { installer, profile, version_id: id, extra_files: vec![] });
+        return Ok(ForgePrep {
+            installer,
+            profile,
+            version_id: id,
+            extra_files: vec![],
+        });
     }
 
-    let json_name = profile.json.clone().unwrap_or_else(|| "/version.json".into());
-    let vbytes = archive::read_entry(&installer, json_name.trim_start_matches('/'))?.ctx("安装器中缺少 version.json")?;
+    let json_name = profile
+        .json
+        .clone()
+        .unwrap_or_else(|| "/version.json".into());
+    let vbytes = archive::read_entry(&installer, json_name.trim_start_matches('/'))?
+        .ctx("安装器中缺少 version.json")?;
     let v: VersionJson = serde_json::from_slice(&vbytes)?;
-    if let Some(pm) = &profile.minecraft {
-        if pm != mc {
-            return Err(AppError::new("incompatible", format!("安装器对应 Minecraft {pm}，与实例版本 {mc} 不一致")));
-        }
+    if let Some(pm) = &profile.minecraft
+        && pm != mc
+    {
+        return Err(AppError::new(
+            "incompatible",
+            format!("安装器对应 Minecraft {pm}，与实例版本 {mc} 不一致"),
+        ));
     }
     write_json_atomic(&paths.version_json(&v.id), &vbytes)?;
 
@@ -473,10 +641,19 @@ pub async fn prepare_forge(ctx: &JobCtx, state: &AppState, loader: &str, mc: &st
                 }
                 continue;
             }
-            extra.push(FileSpec::new(r.url.clone(), dest).sha1(r.sha1.as_deref()).size(r.size));
+            extra.push(
+                FileSpec::new(r.url.clone(), dest)
+                    .sha1(r.sha1.as_deref())
+                    .size(r.size),
+            );
         }
     }
-    Ok(ForgePrep { installer, profile, version_id: v.id, extra_files: extra })
+    Ok(ForgePrep {
+        installer,
+        profile,
+        version_id: v.id,
+        extra_files: extra,
+    })
 }
 
 fn manifest_main_class(jar: &Path) -> AppResult<String> {
@@ -487,18 +664,29 @@ fn manifest_main_class(jar: &Path) -> AppResult<String> {
         .ctx("处理器 jar 未声明 Main-Class")
 }
 
-pub async fn run_forge_processors(ctx: &JobCtx, state: &AppState, prep: &ForgePrep, java: &JavaInstall, mc: &str) -> AppResult<()> {
+pub async fn run_forge_processors(
+    ctx: &JobCtx,
+    state: &AppState,
+    prep: &ForgePrep,
+    java: &JavaInstall,
+    mc: &str,
+) -> AppResult<()> {
     if prep.profile.processors.is_empty() {
         return Ok(());
     }
     let paths = &state.paths;
     let libs = paths.libraries_dir();
-    let work = paths.tmp_dir().join(format!("forge-{}", uuid::Uuid::new_v4().simple()));
+    let work = paths
+        .tmp_dir()
+        .join(format!("forge-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&work)?;
     let result = async {
         let mut vars: HashMap<String, String> = HashMap::new();
         vars.insert("SIDE".into(), "client".into());
-        vars.insert("MINECRAFT_JAR".into(), paths.version_jar(mc).to_string_lossy().into());
+        vars.insert(
+            "MINECRAFT_JAR".into(),
+            paths.version_jar(mc).to_string_lossy().into(),
+        );
         vars.insert("MINECRAFT_VERSION".into(), mc.into());
         vars.insert("ROOT".into(), work.to_string_lossy().into());
         vars.insert("INSTALLER".into(), prep.installer.to_string_lossy().into());
@@ -511,7 +699,12 @@ pub async fn run_forge_processors(ctx: &JobCtx, state: &AppState, prep: &ForgePr
             .profile
             .processors
             .iter()
-            .filter(|p| p.sides.as_ref().map(|s| s.iter().any(|x| x == "client")).unwrap_or(true))
+            .filter(|p| {
+                p.sides
+                    .as_ref()
+                    .map(|s| s.iter().any(|x| x == "client"))
+                    .unwrap_or(true)
+            })
             .collect();
         for (i, p) in procs.iter().enumerate() {
             ctx.check()?;
@@ -519,10 +712,20 @@ pub async fn run_forge_processors(ctx: &JobCtx, state: &AppState, prep: &ForgePr
             let outputs: Vec<(PathBuf, String)> = p
                 .outputs
                 .iter()
-                .map(|(k, v)| Ok((PathBuf::from(expand(k, &vars, &libs)?), expand(v, &vars, &libs)?.trim_matches('\'').to_lowercase())))
+                .map(|(k, v)| {
+                    Ok((
+                        PathBuf::from(expand(k, &vars, &libs)?),
+                        expand(v, &vars, &libs)?.trim_matches('\'').to_lowercase(),
+                    ))
+                })
                 .collect::<AppResult<_>>()?;
             if !outputs.is_empty()
-                && outputs.iter().all(|(f, sha)| f.is_file() && crate::download::sha1_file(f).map(|h| &h == sha).unwrap_or(false))
+                && outputs.iter().all(|(f, sha)| {
+                    f.is_file()
+                        && crate::download::sha1_file(f)
+                            .map(|h| &h == sha)
+                            .unwrap_or(false)
+                })
             {
                 continue; // already done (e.g. repair run)
             }
@@ -533,17 +736,26 @@ pub async fn run_forge_processors(ctx: &JobCtx, state: &AppState, prep: &ForgePr
                 cp.push(libs.join(mojang::maven_path(c).ctx("处理器依赖坐标无效")?));
             }
             let sep = if cfg!(windows) { ";" } else { ":" };
-            let cp_s = cp.iter().map(|x| x.to_string_lossy().to_string()).collect::<Vec<_>>().join(sep);
+            let cp_s = cp
+                .iter()
+                .map(|x| x.to_string_lossy().to_string())
+                .collect::<Vec<_>>()
+                .join(sep);
             let mut args = vec!["-cp".to_string(), cp_s, main];
             for a in &p.args {
                 args.push(expand(a, &vars, &libs)?);
             }
             run_java(ctx, &java.path, &args, &work).await?;
             for (f, sha) in &outputs {
-                let got = crate::download::sha1_file(f).map_err(|_| AppError::new("installer", "安装处理器未生成预期文件").with_detail(f.display()))?;
+                let got = crate::download::sha1_file(f).map_err(|_| {
+                    AppError::new("installer", "安装处理器未生成预期文件").with_detail(f.display())
+                })?;
                 if &got != sha {
                     let _ = std::fs::remove_file(f);
-                    return Err(AppError::new("hash_mismatch", "安装处理器生成的文件校验失败").with_detail(f.display()));
+                    return Err(
+                        AppError::new("hash_mismatch", "安装处理器生成的文件校验失败")
+                            .with_detail(f.display()),
+                    );
                 }
             }
         }
@@ -575,7 +787,8 @@ fn expand(a: &str, vars: &HashMap<String, String>, libs: &Path) -> AppResult<Str
         let p = mojang::maven_path(&a[1..a.len() - 1]).ctx("处理器参数中的库坐标无效")?;
         return Ok(libs.join(p).to_string_lossy().into());
     }
-    let re = regex::Regex::new(r"\{([A-Z_]+)\}").expect("regex");
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"\{([A-Z_]+)\}").expect("regex"));
     let mut missing = None;
     let out = re
         .replace_all(a, |c: &regex::Captures| match vars.get(&c[1]) {
@@ -595,10 +808,16 @@ fn expand(a: &str, vars: &HashMap<String, String>, libs: &Path) -> AppResult<Str
 /// Run a Java helper process (installer processors) with cancellation and a timeout.
 pub async fn run_java(ctx: &JobCtx, java: &str, args: &[String], cwd: &Path) -> AppResult<()> {
     let mut cmd = tokio::process::Command::new(java);
-    cmd.args(args).current_dir(cwd).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
-    let child = cmd.spawn().map_err(|e| AppError::new("java", "无法启动 Java").with_detail(e))?;
+    let child = cmd
+        .spawn()
+        .map_err(|e| AppError::new("java", "无法启动 Java").with_detail(e))?;
     let ctl = ctx.control();
     let out = tokio::select! {
         o = child.wait_with_output() => o?,
@@ -608,8 +827,20 @@ pub async fn run_java(ctx: &JobCtx, java: &str, args: &[String], cwd: &Path) -> 
     if !out.status.success() {
         let mut text = String::from_utf8_lossy(&out.stdout).to_string();
         text.push_str(&String::from_utf8_lossy(&out.stderr));
-        let tail: String = text.lines().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-        return Err(AppError::new("installer", format!("安装处理器运行失败（退出码 {:?}）", out.status.code())).with_detail(tail));
+        let tail: String = text
+            .lines()
+            .rev()
+            .take(30)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(AppError::new(
+            "installer",
+            format!("安装处理器运行失败（退出码 {:?}）", out.status.code()),
+        )
+        .with_detail(tail));
     }
     Ok(())
 }
@@ -625,10 +856,15 @@ mod tests {
         vars.insert("ROOT".to_string(), "/w".to_string());
         let libs = Path::new("/libs");
         assert_eq!(expand("{SIDE}", &vars, libs).unwrap(), "client");
-        assert_eq!(expand("{ROOT}/libraries/", &vars, libs).unwrap(), "/w/libraries/");
+        assert_eq!(
+            expand("{ROOT}/libraries/", &vars, libs).unwrap(),
+            "/w/libraries/"
+        );
         assert_eq!(expand("--flag", &vars, libs).unwrap(), "--flag");
         assert_eq!(
-            PathBuf::from(expand("[net.minecraft:client:1.21.1:mappings@tsrg]", &vars, libs).unwrap()),
+            PathBuf::from(
+                expand("[net.minecraft:client:1.21.1:mappings@tsrg]", &vars, libs).unwrap()
+            ),
             libs.join("net/minecraft/client/1.21.1/client-1.21.1-mappings.tsrg")
         );
         assert!(expand("{NOPE}", &vars, libs).is_err());
@@ -637,7 +873,10 @@ mod tests {
     #[test]
     fn data_values() {
         let libs = Path::new("/libs");
-        assert_eq!(data_value("'abc'", libs, Path::new("x"), Path::new("w")).unwrap(), "abc");
+        assert_eq!(
+            data_value("'abc'", libs, Path::new("x"), Path::new("w")).unwrap(),
+            "abc"
+        );
         assert_eq!(
             PathBuf::from(data_value("[a.b:c:1]", libs, Path::new("x"), Path::new("w")).unwrap()),
             libs.join("a/b/c/1/c-1.jar")

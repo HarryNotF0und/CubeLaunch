@@ -13,10 +13,10 @@ pub const GAME_ID: u32 = 432;
 const SECRET_KEY: &str = "curseforge_api_key";
 
 pub fn api_key() -> AppResult<String> {
-    if let Ok(k) = std::env::var("CUBELAUNCH_CURSEFORGE_API_KEY") {
-        if !k.trim().is_empty() {
-            return Ok(k.trim().to_string());
-        }
+    if let Ok(k) = std::env::var("CUBELAUNCH_CURSEFORGE_API_KEY")
+        && !k.trim().is_empty()
+    {
+        return Ok(k.trim().to_string());
     }
     match crate::secrets::get(SECRET_KEY) {
         Ok(Some(k)) if !k.trim().is_empty() => Ok(k),
@@ -75,7 +75,9 @@ fn s(v: &Value, k: &str) -> String {
     }
 }
 fn u(v: &Value, k: &str) -> u64 {
-    v.get(k).and_then(|x| x.as_u64().or_else(|| x.as_f64().map(|f| f as u64))).unwrap_or(0)
+    v.get(k)
+        .and_then(|x| x.as_u64().or_else(|| x.as_f64().map(|f| f as u64)))
+        .unwrap_or(0)
 }
 
 pub struct CurseForge {
@@ -90,11 +92,22 @@ fn hit(m: &Value) -> SearchHit {
         slug: s(m, "slug"),
         title: s(m, "name"),
         description: s(m, "summary"),
-        author: m.get("authors").and_then(|a| a.get(0)).map(|a| s(a, "name")).unwrap_or_default(),
-        icon_url: m.get("logo").map(|l| s(l, "thumbnailUrl")).filter(|x| !x.is_empty()),
+        author: m
+            .get("authors")
+            .and_then(|a| a.get(0))
+            .map(|a| s(a, "name"))
+            .unwrap_or_default(),
+        icon_url: m
+            .get("logo")
+            .map(|l| s(l, "thumbnailUrl"))
+            .filter(|x| !x.is_empty()),
         downloads: u(m, "downloadCount"),
         follows: u(m, "thumbsUpCount"),
-        categories: m.get("categories").and_then(|c| c.as_array()).map(|a| a.iter().map(|c| s(c, "name")).collect()).unwrap_or_default(),
+        categories: m
+            .get("categories")
+            .and_then(|c| c.as_array())
+            .map(|a| a.iter().map(|c| s(c, "name")).collect())
+            .unwrap_or_default(),
         game_versions: m
             .get("latestFilesIndexes")
             .and_then(|c| c.as_array())
@@ -112,7 +125,15 @@ fn hit(m: &Value) -> SearchHit {
 }
 
 pub fn parse_file(f: &Value) -> ContentVersion {
-    let gv: Vec<String> = f.get("gameVersions").and_then(|g| g.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+    let gv: Vec<String> = f
+        .get("gameVersions")
+        .and_then(|g| g.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
     let loaders: Vec<String> = gv
         .iter()
         .filter_map(|x| match x.to_lowercase().as_str() {
@@ -123,8 +144,15 @@ pub fn parse_file(f: &Value) -> ContentVersion {
             _ => None,
         })
         .collect();
-    let hashes = f.get("hashes").and_then(|h| h.as_array()).cloned().unwrap_or_default();
-    let sha1 = hashes.iter().find(|h| u(h, "algo") == 1).map(|h| s(h, "value"));
+    let hashes = f
+        .get("hashes")
+        .and_then(|h| h.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let sha1 = hashes
+        .iter()
+        .find(|h| u(h, "algo") == 1)
+        .map(|h| s(h, "value"));
     let release = match u(f, "releaseType") {
         1 => "release",
         2 => "beta",
@@ -136,13 +164,24 @@ pub fn parse_file(f: &Value) -> ContentVersion {
         project_id: s(f, "modId"),
         name: s(f, "displayName"),
         version_number: s(f, "displayName"),
-        game_versions: gv.into_iter().filter(|x| x.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)).collect(),
+        game_versions: gv
+            .into_iter()
+            .filter(|x| {
+                x.chars()
+                    .next()
+                    .map(|c| c.is_ascii_digit())
+                    .unwrap_or(false)
+            })
+            .collect(),
         loaders,
         version_type: release.into(),
         date_published: s(f, "fileDate"),
         downloads: u(f, "downloadCount"),
         files: vec![ContentFile {
-            url: f.get("downloadUrl").and_then(|x| x.as_str()).map(String::from),
+            url: f
+                .get("downloadUrl")
+                .and_then(|x| x.as_str())
+                .map(String::from),
             file_name: s(f, "fileName"),
             size: u(f, "fileLength"),
             primary: true,
@@ -162,7 +201,12 @@ pub fn parse_file(f: &Value) -> ContentVersion {
                             1 | 6 => "embedded",
                             _ => return None,
                         };
-                        Some(Dependency { project_id: Some(s(d, "modId")), version_id: None, kind: kind.into(), file_name: None })
+                        Some(Dependency {
+                            project_id: Some(s(d, "modId")),
+                            version_id: None,
+                            kind: kind.into(),
+                            file_name: None,
+                        })
                     })
                     .collect()
             })
@@ -177,33 +221,61 @@ impl CurseForge {
     }
 
     async fn get(&self, path: &str) -> AppResult<Value> {
-        let r = self.client.get(format!("{API}{path}")).header("x-api-key", &self.key).header("Accept", "application/json").send().await?;
+        let r = self
+            .client
+            .get(format!("{API}{path}"))
+            .header("x-api-key", &self.key)
+            .header("Accept", "application/json")
+            .send()
+            .await?;
         self.handle(r).await
     }
 
     async fn post(&self, path: &str, body: Value) -> AppResult<Value> {
-        let r = self.client.post(format!("{API}{path}")).header("x-api-key", &self.key).json(&body).send().await?;
+        let r = self
+            .client
+            .post(format!("{API}{path}"))
+            .header("x-api-key", &self.key)
+            .json(&body)
+            .send()
+            .await?;
         self.handle(r).await
     }
 
     async fn handle(&self, r: reqwest::Response) -> AppResult<Value> {
         match r.status().as_u16() {
             200 => Ok(r.json().await?),
-            401 | 403 => Err(AppError::new("curseforge_auth", "CurseForge API Key 无效或没有权限")),
+            401 | 403 => Err(AppError::new(
+                "curseforge_auth",
+                "CurseForge API Key 无效或没有权限",
+            )),
             404 => Err(AppError::not_found("CurseForge 上找不到该项目")),
-            c => Err(AppError::new("network", format!("CurseForge 返回 HTTP {c}"))),
+            c => Err(AppError::new(
+                "network",
+                format!("CurseForge 返回 HTTP {c}"),
+            )),
         }
     }
 
     /// Resolve many file IDs at once (modpack import).
     pub async fn files(&self, file_ids: &[u64]) -> AppResult<Vec<ContentVersion>> {
-        let v = self.post("/mods/files", serde_json::json!({"fileIds": file_ids})).await?;
-        Ok(v.get("data").and_then(|d| d.as_array()).map(|a| a.iter().map(parse_file).collect()).unwrap_or_default())
+        let v = self
+            .post("/mods/files", serde_json::json!({"fileIds": file_ids}))
+            .await?;
+        Ok(v.get("data")
+            .and_then(|d| d.as_array())
+            .map(|a| a.iter().map(parse_file).collect())
+            .unwrap_or_default())
     }
 
     pub async fn mods(&self, ids: &[u64]) -> AppResult<Vec<SearchHit>> {
-        let v = self.post("/mods", serde_json::json!({"modIds": ids})).await?;
-        Ok(v.get("data").and_then(|d| d.as_array()).map(|a| a.iter().map(hit).collect()).unwrap_or_default())
+        let v = self
+            .post("/mods", serde_json::json!({"modIds": ids}))
+            .await?;
+        Ok(v.get("data")
+            .and_then(|d| d.as_array())
+            .map(|a| a.iter().map(hit).collect())
+            .unwrap_or_default())
     }
 }
 
@@ -231,29 +303,66 @@ impl ContentSource for CurseForge {
         if let Some(gv) = q.game_version.as_ref().filter(|s| !s.is_empty()) {
             path.push_str(&format!("&gameVersion={gv}"));
         }
-        if let Some(lt) = q.loader.as_deref().and_then(|l| l.split(',').next()).and_then(loader_type) {
+        if let Some(lt) = q
+            .loader
+            .as_deref()
+            .and_then(|l| l.split(',').next())
+            .and_then(loader_type)
+        {
             path.push_str(&format!("&modLoaderType={lt}"));
         }
         let v = self.get(&path).await?;
-        let hits = v.get("data").and_then(|d| d.as_array()).map(|a| a.iter().map(hit).collect()).unwrap_or_default();
-        let total = v.get("pagination").map(|p| u(p, "totalCount")).unwrap_or(0).min(10_000);
-        Ok(SearchResult { hits, total, offset: q.offset, limit })
+        let hits = v
+            .get("data")
+            .and_then(|d| d.as_array())
+            .map(|a| a.iter().map(hit).collect())
+            .unwrap_or_default();
+        let total = v
+            .get("pagination")
+            .map(|p| u(p, "totalCount"))
+            .unwrap_or(0)
+            .min(10_000);
+        Ok(SearchResult {
+            hits,
+            total,
+            offset: q.offset,
+            limit,
+        })
     }
 
     async fn project(&self, id: &str) -> AppResult<Project> {
         let v = self.get(&format!("/mods/{id}")).await?;
         let m = v.get("data").cloned().unwrap_or_default();
-        let body = self.get(&format!("/mods/{id}/description")).await.ok().and_then(|d| d.get("data").and_then(|x| x.as_str()).map(String::from)).unwrap_or_default();
+        let body = self
+            .get(&format!("/mods/{id}/description"))
+            .await
+            .ok()
+            .and_then(|d| d.get("data").and_then(|x| x.as_str()).map(String::from))
+            .unwrap_or_default();
         let h = hit(&m);
         let links = m.get("links").map(|l| {
-            [("websiteUrl", "CurseForge"), ("sourceUrl", "源代码"), ("issuesUrl", "问题反馈"), ("wikiUrl", "Wiki")]
-                .iter()
-                .filter_map(|(k, label)| Some(Link { label: (*label).into(), url: l.get(*k)?.as_str()?.to_string() }).filter(|x| !x.url.is_empty()))
-                .collect()
+            [
+                ("websiteUrl", "CurseForge"),
+                ("sourceUrl", "源代码"),
+                ("issuesUrl", "问题反馈"),
+                ("wikiUrl", "Wiki"),
+            ]
+            .iter()
+            .filter_map(|(k, label)| {
+                Some(Link {
+                    label: (*label).into(),
+                    url: l.get(*k)?.as_str()?.to_string(),
+                })
+                .filter(|x| !x.url.is_empty())
+            })
+            .collect()
         });
         Ok(Project {
             source: "curseforge".into(),
-            page_url: m.get("links").map(|l| s(l, "websiteUrl")).unwrap_or_default(),
+            page_url: m
+                .get("links")
+                .map(|l| s(l, "websiteUrl"))
+                .unwrap_or_default(),
             id: h.id,
             slug: h.slug,
             title: h.title,
@@ -273,11 +382,19 @@ impl ContentSource for CurseForge {
             license: None,
             updated: h.date_modified,
             links: links.unwrap_or_default(),
-            gallery: m.get("screenshots").and_then(|g| g.as_array()).map(|a| a.iter().map(|x| s(x, "url")).take(8).collect()).unwrap_or_default(),
+            gallery: m
+                .get("screenshots")
+                .and_then(|g| g.as_array())
+                .map(|a| a.iter().map(|x| s(x, "url")).take(8).collect())
+                .unwrap_or_default(),
         })
     }
 
-    async fn versions(&self, project_id: &str, f: &VersionFilter) -> AppResult<Vec<ContentVersion>> {
+    async fn versions(
+        &self,
+        project_id: &str,
+        f: &VersionFilter,
+    ) -> AppResult<Vec<ContentVersion>> {
         let mut path = format!("/mods/{project_id}/files?pageSize=50");
         if let Some(gv) = &f.game_version {
             path.push_str(&format!("&gameVersion={gv}"));
@@ -286,13 +403,19 @@ impl ContentSource for CurseForge {
             path.push_str(&format!("&modLoaderType={lt}"));
         }
         let v = self.get(&path).await?;
-        let mut list: Vec<ContentVersion> = v.get("data").and_then(|d| d.as_array()).map(|a| a.iter().map(parse_file).collect()).unwrap_or_default();
+        let mut list: Vec<ContentVersion> = v
+            .get("data")
+            .and_then(|d| d.as_array())
+            .map(|a| a.iter().map(parse_file).collect())
+            .unwrap_or_default();
         // Enforce the filter locally as well (CurseForge filters are loose).
         if let Some(gv) = &f.game_version {
             list.retain(|x| x.game_versions.contains(gv));
         }
         if !f.loaders.is_empty() {
-            list.retain(|x| x.loaders.is_empty() || x.loaders.iter().any(|l| f.loaders.contains(l)));
+            list.retain(|x| {
+                x.loaders.is_empty() || x.loaders.iter().any(|l| f.loaders.contains(l))
+            });
         }
         Ok(list)
     }
@@ -338,7 +461,11 @@ impl ContentSource for CurseForge {
 /// CurseForge file fingerprint: MurmurHash2 (seed 1) over the file with
 /// whitespace bytes (9, 10, 13, 32) removed.
 pub fn fingerprint(data: &[u8]) -> u32 {
-    let filtered: Vec<u8> = data.iter().copied().filter(|b| !matches!(b, 9 | 10 | 13 | 32)).collect();
+    let filtered: Vec<u8> = data
+        .iter()
+        .copied()
+        .filter(|b| !matches!(b, 9 | 10 | 13 | 32))
+        .collect();
     murmur2(&filtered, 1)
 }
 
@@ -396,7 +523,10 @@ mod tests {
         assert_eq!(v.id, "123");
         assert_eq!(v.loaders, vec!["forge"]);
         assert_eq!(v.game_versions, vec!["1.20.1"]);
-        assert!(v.files[0].url.is_none(), "distribution-disabled file has no URL");
+        assert!(
+            v.files[0].url.is_none(),
+            "distribution-disabled file has no URL"
+        );
         assert_eq!(v.files[0].sha1.as_deref(), Some("abc"));
         assert_eq!(v.dependencies.len(), 2);
     }

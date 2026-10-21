@@ -20,7 +20,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub const MRPACK_HOSTS: &[&str] = &["cdn.modrinth.com", "github.com", "raw.githubusercontent.com", "gitlab.com"];
+pub const MRPACK_HOSTS: &[&str] = &[
+    "cdn.modrinth.com",
+    "github.com",
+    "raw.githubusercontent.com",
+    "gitlab.com",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,13 +68,20 @@ pub struct PackSummary {
 }
 
 pub fn mr_loader(deps: &HashMap<String, String>) -> AppResult<(String, Option<String>)> {
-    for (k, l) in [("fabric-loader", "fabric"), ("forge", "forge"), ("neoforge", "neoforge")] {
+    for (k, l) in [
+        ("fabric-loader", "fabric"),
+        ("forge", "forge"),
+        ("neoforge", "neoforge"),
+    ] {
         if let Some(v) = deps.get(k) {
             return Ok((l.into(), Some(v.clone())));
         }
     }
     if deps.contains_key("quilt-loader") {
-        return Err(AppError::new("unsupported_loader", "该整合包使用 Quilt 加载器，CubeLaunch 目前不支持 Quilt"));
+        return Err(AppError::new(
+            "unsupported_loader",
+            "该整合包使用 Quilt 加载器，CubeLaunch 目前不支持 Quilt",
+        ));
     }
     Ok(("vanilla".into(), None))
 }
@@ -77,28 +89,37 @@ pub fn mr_loader(deps: &HashMap<String, String>) -> AppResult<(String, Option<St
 pub fn validate_mr_file(f: &MrFile) -> AppResult<()> {
     let p = f.path.replace('\\', "/");
     if safe_join(Path::new("/x"), &p).is_none() {
-        return Err(AppError::new("unsafe_archive", "整合包包含非法的文件路径").with_detail(&f.path));
+        return Err(
+            AppError::new("unsafe_archive", "整合包包含非法的文件路径").with_detail(&f.path)
+        );
     }
     if f.file_size > 2 * 1024 * 1024 * 1024 {
         return Err(AppError::new("invalid_meta", "整合包声明的文件大小异常").with_detail(&f.path));
     }
     if !f.hashes.contains_key("sha1") && !f.hashes.contains_key("sha512") {
-        return Err(AppError::new("invalid_meta", "整合包文件缺少哈希，无法校验").with_detail(&f.path));
+        return Err(
+            AppError::new("invalid_meta", "整合包文件缺少哈希，无法校验").with_detail(&f.path),
+        );
     }
     if f.downloads.is_empty() {
         return Err(AppError::new("invalid_meta", "整合包文件缺少下载地址").with_detail(&f.path));
     }
     for d in &f.downloads {
-        let u = url::Url::parse(d).map_err(|_| AppError::new("invalid_meta", "整合包下载地址无效").with_detail(d))?;
+        let u = url::Url::parse(d)
+            .map_err(|_| AppError::new("invalid_meta", "整合包下载地址无效").with_detail(d))?;
         if u.scheme() != "https" || !MRPACK_HOSTS.contains(&u.host_str().unwrap_or("")) {
-            return Err(AppError::new("untrusted_host", "整合包包含不在允许列表中的下载地址").with_detail(d));
+            return Err(
+                AppError::new("untrusted_host", "整合包包含不在允许列表中的下载地址")
+                    .with_detail(d),
+            );
         }
     }
     Ok(())
 }
 
 fn read_mr_index(pack: &Path) -> AppResult<MrIndex> {
-    let b = archive::read_entry(pack, "modrinth.index.json")?.ctx("不是有效的 .mrpack 文件（缺少 modrinth.index.json）")?;
+    let b = archive::read_entry(pack, "modrinth.index.json")?
+        .ctx("不是有效的 .mrpack 文件（缺少 modrinth.index.json）")?;
     let idx: MrIndex = serde_json::from_slice(&b)?;
     if idx.game != "minecraft" {
         return Err(AppError::invalid("整合包不是 Minecraft 整合包"));
@@ -149,13 +170,22 @@ fn yes() -> bool {
 }
 
 fn cf_loader(m: &CfMinecraft) -> AppResult<(String, Option<String>)> {
-    let l = m.mod_loaders.iter().find(|l| l.primary).or_else(|| m.mod_loaders.first());
-    let Some(l) = l else { return Ok(("vanilla".into(), None)) };
+    let l = m
+        .mod_loaders
+        .iter()
+        .find(|l| l.primary)
+        .or_else(|| m.mod_loaders.first());
+    let Some(l) = l else {
+        return Ok(("vanilla".into(), None));
+    };
     let (name, ver) = l.id.split_once('-').ctx("无法识别整合包的加载器")?;
     let ver = ver.strip_prefix(&format!("{}-", m.version)).unwrap_or(ver);
     match name {
         "forge" | "fabric" | "neoforge" => Ok((name.into(), Some(ver.into()))),
-        other => Err(AppError::new("unsupported_loader", format!("不支持的整合包加载器：{other}"))),
+        other => Err(AppError::new(
+            "unsupported_loader",
+            format!("不支持的整合包加载器：{other}"),
+        )),
     }
 }
 
@@ -167,7 +197,12 @@ pub fn inspect(pack: &Path) -> AppResult<PackSummary> {
         let mut skipped = 0;
         for f in &idx.files {
             validate_mr_file(f)?;
-            if f.env.as_ref().and_then(|e| e.get("client")).map(|c| c == "unsupported").unwrap_or(false) {
+            if f.env
+                .as_ref()
+                .and_then(|e| e.get("client"))
+                .map(|c| c == "unsupported")
+                .unwrap_or(false)
+            {
                 skipped += 1;
             }
         }
@@ -179,17 +214,25 @@ pub fn inspect(pack: &Path) -> AppResult<PackSummary> {
             format: "mrpack".into(),
             name: idx.name.clone(),
             version: idx.version_id.clone(),
-            mc_version: idx.dependencies.get("minecraft").cloned().ctx("整合包未声明 Minecraft 版本")?,
+            mc_version: idx
+                .dependencies
+                .get("minecraft")
+                .cloned()
+                .ctx("整合包未声明 Minecraft 版本")?,
             loader,
             loader_version: lv,
             file_count: idx.files.len() - skipped,
             skipped_server_only: skipped,
-            has_overrides: entries.iter().any(|e| e.starts_with("overrides/") || e.starts_with("client-overrides/")),
+            has_overrides: entries
+                .iter()
+                .any(|e| e.starts_with("overrides/") || e.starts_with("client-overrides/")),
             warnings,
         });
     }
     if let Some(b) = archive::read_entry(pack, "manifest.json")? {
-        let m: CfManifest = serde_json::from_slice(&b).map_err(|e| AppError::invalid("manifest.json 不是 CurseForge 整合包格式").with_detail(e))?;
+        let m: CfManifest = serde_json::from_slice(&b).map_err(|e| {
+            AppError::invalid("manifest.json 不是 CurseForge 整合包格式").with_detail(e)
+        })?;
         let (loader, lv) = cf_loader(&m.minecraft)?;
         let mut warnings = Vec::new();
         if !curseforge::is_configured() {
@@ -208,18 +251,30 @@ pub fn inspect(pack: &Path) -> AppResult<PackSummary> {
             warnings,
         });
     }
-    Err(AppError::invalid("无法识别的整合包格式（支持 .mrpack 与 CurseForge .zip）"))
+    Err(AppError::invalid(
+        "无法识别的整合包格式（支持 .mrpack 与 CurseForge .zip）",
+    ))
 }
 
 /// Create the instance and queue the import job. The pack is copied into the
 /// cache so a resumed job does not depend on the original file location.
-pub fn start_import(state: &Arc<AppState>, pack: &Path, name: Option<String>) -> AppResult<Instance> {
+pub fn start_import(
+    state: &Arc<AppState>,
+    pack: &Path,
+    name: Option<String>,
+) -> AppResult<Instance> {
     let s = inspect(pack)?;
     let inst = instance::create(
         &state.db,
         &state.paths,
         &NewInstance {
-            name: name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| if s.version.is_empty() { s.name.clone() } else { format!("{} {}", s.name, s.version) }),
+            name: name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| {
+                if s.version.is_empty() {
+                    s.name.clone()
+                } else {
+                    format!("{} {}", s.name, s.version)
+                }
+            }),
             mc_version: s.mc_version.clone(),
             loader: s.loader.clone(),
             loader_version: s.loader_version.clone(),
@@ -241,15 +296,33 @@ pub fn start_import(state: &Arc<AppState>, pack: &Path, name: Option<String>) ->
 }
 
 /// Install a modpack straight from a Modrinth version (Discover page).
-pub async fn start_import_modrinth(state: &Arc<AppState>, version_id: &str, name: Option<String>) -> AppResult<Instance> {
-    let v = crate::content::ContentSource::version(&modrinth::Modrinth::new(state.client()), version_id).await?;
+pub async fn start_import_modrinth(
+    state: &Arc<AppState>,
+    version_id: &str,
+    name: Option<String>,
+) -> AppResult<Instance> {
+    let v = crate::content::ContentSource::version(
+        &modrinth::Modrinth::new(state.client()),
+        version_id,
+    )
+    .await?;
     let f = v.primary_file().ctx("该整合包版本没有文件")?.clone();
     let url = f.url.clone().ctx("该整合包没有下载地址")?;
-    let tmp = state.paths.tmp_dir().join(format!("{}.mrpack", uuid::Uuid::new_v4().simple()));
+    let tmp = state
+        .paths
+        .tmp_dir()
+        .join(format!("{}.mrpack", uuid::Uuid::new_v4().simple()));
     let (ctl, _tx) = crate::download::Control::standalone();
     let mut spec = FileSpec::new(url, &tmp).size(Some(f.size));
-    spec.hash = f.sha512.clone().map(Hash::Sha512).or_else(|| f.sha1.clone().map(Hash::sha1));
-    state.engine.download_one(&spec, &Arc::new(Default::default()), &ctl).await?;
+    spec.hash = f
+        .sha512
+        .clone()
+        .map(Hash::Sha512)
+        .or_else(|| f.sha1.clone().map(Hash::sha1));
+    state
+        .engine
+        .download_one(&spec, &Arc::new(Default::default()), &ctl)
+        .await?;
     let r = start_import(state, &tmp, name);
     let _ = std::fs::remove_file(&tmp);
     r
@@ -264,7 +337,11 @@ pub struct ManualFile {
     pub page_url: String,
 }
 
-pub async fn run_import_job(ctx: Arc<JobCtx>, state: Arc<AppState>, params: serde_json::Value) -> AppResult<()> {
+pub async fn run_import_job(
+    ctx: Arc<JobCtx>,
+    state: Arc<AppState>,
+    params: serde_json::Value,
+) -> AppResult<()> {
     let iid = params["instanceId"].as_str().ctx("缺少实例")?.to_string();
     let pack = PathBuf::from(params["pack"].as_str().ctx("缺少整合包路径")?);
     let format = params["format"].as_str().unwrap_or("mrpack").to_string();
@@ -287,23 +364,52 @@ pub async fn run_import_job(ctx: Arc<JobCtx>, state: Arc<AppState>, params: serd
         instance::set_install_state(&state.db, &iid, "broken", None)?;
         return Err(e);
     }
-    install::install_instance(ctx, state.clone(), install::InstallParams { instance_id: iid, verify: false }).await?;
+    install::install_instance(
+        ctx,
+        state.clone(),
+        install::InstallParams {
+            instance_id: iid,
+            verify: false,
+        },
+    )
+    .await?;
     let _ = std::fs::remove_file(&pack);
     Ok(())
 }
 
-async fn import_mrpack_files(ctx: &JobCtx, state: &AppState, inst: &Instance, pack: &Path, game: &Path) -> AppResult<()> {
+async fn import_mrpack_files(
+    ctx: &JobCtx,
+    state: &AppState,
+    inst: &Instance,
+    pack: &Path,
+    game: &Path,
+) -> AppResult<()> {
     let idx = read_mr_index(pack)?;
     let mut files = Vec::new();
     let mut recs: Vec<(String, MrFile)> = Vec::new();
     for f in &idx.files {
         validate_mr_file(f)?;
-        if f.env.as_ref().and_then(|e| e.get("client")).map(|c| c == "unsupported").unwrap_or(false) {
+        if f.env
+            .as_ref()
+            .and_then(|e| e.get("client"))
+            .map(|c| c == "unsupported")
+            .unwrap_or(false)
+        {
             continue;
         }
         let dest = safe_join(game, &f.path).ctx("非法路径")?;
-        let mut spec = FileSpec { urls: f.downloads.clone(), dest, size: Some(f.file_size), hash: None, verify_existing: true };
-        spec.hash = f.hashes.get("sha512").map(|h| Hash::Sha512(h.clone())).or_else(|| f.hashes.get("sha1").map(|h| Hash::sha1(h.clone())));
+        let mut spec = FileSpec {
+            urls: f.downloads.clone(),
+            dest,
+            size: Some(f.file_size),
+            hash: None,
+            verify_existing: true,
+        };
+        spec.hash = f
+            .hashes
+            .get("sha512")
+            .map(|h| Hash::Sha512(h.clone()))
+            .or_else(|| f.hashes.get("sha1").map(|h| Hash::sha1(h.clone())));
         files.push(spec);
         recs.push((f.path.replace('\\', "/"), f.clone()));
     }
@@ -320,9 +426,19 @@ async fn import_mrpack_files(ctx: &JobCtx, state: &AppState, inst: &Instance, pa
     .await
     .map_err(|e| AppError::new("internal", "解压失败").with_detail(e))??;
     // Identify downloaded files on Modrinth by hash so updates work later.
-    let sha1s: Vec<String> = recs.iter().filter_map(|(_, f)| f.hashes.get("sha1").cloned()).collect();
-    let found = modrinth::Modrinth::new(state.client()).versions_by_hash(&sha1s).await.unwrap_or_default();
-    let titles = project_titles(state, found.values().map(|v| v.project_id.clone()).collect()).await;
+    let sha1s: Vec<String> = recs
+        .iter()
+        .filter_map(|(_, f)| f.hashes.get("sha1").cloned())
+        .collect();
+    let found = modrinth::Modrinth::new(state.client())
+        .versions_by_hash(&sha1s)
+        .await
+        .unwrap_or_default();
+    let titles = project_titles(
+        state,
+        found.values().map(|v| v.project_id.clone()).collect(),
+    )
+    .await;
     for kind in ["mod", "resourcepack", "shader"] {
         for r in local::scan(&state.db, &state.paths, inst, kind)? {
             let Some(sha1) = &r.sha1 else { continue };
@@ -333,7 +449,11 @@ async fn import_mrpack_files(ctx: &JobCtx, state: &AppState, inst: &Instance, pa
                 n.version_id = Some(v.id.clone());
                 n.version_number = Some(v.version_number.clone());
                 n.title = titles.get(&v.project_id).cloned();
-                n.sha512 = v.files.iter().find(|f| f.sha1.as_deref() == Some(sha1)).and_then(|f| f.sha512.clone());
+                n.sha512 = v
+                    .files
+                    .iter()
+                    .find(|f| f.sha1.as_deref() == Some(sha1))
+                    .and_then(|f| f.sha512.clone());
                 local::insert(&state.db, &n)?;
             }
         }
@@ -354,7 +474,13 @@ async fn project_titles(state: &AppState, ids: Vec<String>) -> HashMap<String, S
     out
 }
 
-async fn import_cf_files(ctx: &JobCtx, state: &AppState, inst: &Instance, pack: &Path, game: &Path) -> AppResult<()> {
+async fn import_cf_files(
+    ctx: &JobCtx,
+    state: &AppState,
+    inst: &Instance,
+    pack: &Path,
+    game: &Path,
+) -> AppResult<()> {
     let b = archive::read_entry(pack, "manifest.json")?.ctx("缺少 manifest.json")?;
     let m: CfManifest = serde_json::from_slice(&b)?;
     let overrides = m.overrides.clone().unwrap_or_else(|| "overrides".into());
@@ -383,20 +509,36 @@ async fn import_cf_files(ctx: &JobCtx, state: &AppState, inst: &Instance, pack: 
                 let Some(f) = v.primary_file() else { continue };
                 let name = f.file_name.clone();
                 if name.contains('/') || name.contains('\\') || name.contains("..") {
-                    return Err(AppError::new("invalid_meta", "整合包文件名不安全").with_detail(name));
+                    return Err(
+                        AppError::new("invalid_meta", "整合包文件名不安全").with_detail(name)
+                    );
                 }
                 match &f.url {
                     Some(u) if crate::net::is_safe_download_url(u) => {
-                        let mut s = FileSpec::new(u.clone(), game.join(folder).join(&name)).size(Some(f.size));
+                        let mut s = FileSpec::new(u.clone(), game.join(folder).join(&name))
+                            .size(Some(f.size));
                         s.hash = f.sha1.clone().map(Hash::sha1);
                         specs.push(s);
-                        rows.push((kind, v.clone(), p.map(|p| p.title.clone()).unwrap_or_default()));
+                        rows.push((
+                            kind,
+                            v.clone(),
+                            p.map(|p| p.title.clone()).unwrap_or_default(),
+                        ));
                     }
                     _ => manual.push(ManualFile {
-                        title: p.map(|p| p.title.clone()).unwrap_or_else(|| v.project_id.clone()),
+                        title: p
+                            .map(|p| p.title.clone())
+                            .unwrap_or_else(|| v.project_id.clone()),
                         file_name: name,
                         folder: folder.into(),
-                        page_url: p.map(|p| format!("https://www.curseforge.com/minecraft/mc-mods/{}/files/{}", p.slug, v.id)).unwrap_or_default(),
+                        page_url: p
+                            .map(|p| {
+                                format!(
+                                    "https://www.curseforge.com/minecraft/mc-mods/{}/files/{}",
+                                    p.slug, v.id
+                                )
+                            })
+                            .unwrap_or_default(),
                     }),
                 }
             }
@@ -440,8 +582,16 @@ async fn import_cf_files(ctx: &JobCtx, state: &AppState, inst: &Instance, pack: 
         }
     }
     ctx.installing("解压覆盖文件");
-    archive::extract(pack, game, Some(&format!("{}/", overrides.trim_end_matches('/'))), &[])?;
-    let manual_path = state.paths.instance_dir(&inst.dir_name).join("import-manual.json");
+    archive::extract(
+        pack,
+        game,
+        Some(&format!("{}/", overrides.trim_end_matches('/'))),
+        &[],
+    )?;
+    let manual_path = state
+        .paths
+        .instance_dir(&inst.dir_name)
+        .join("import-manual.json");
     if manual.is_empty() {
         let _ = std::fs::remove_file(&manual_path);
     } else {
@@ -451,10 +601,15 @@ async fn import_cf_files(ctx: &JobCtx, state: &AppState, inst: &Instance, pack: 
 }
 
 pub fn manual_files(state: &AppState, inst: &Instance) -> Vec<ManualFile> {
-    std::fs::read(state.paths.instance_dir(&inst.dir_name).join("import-manual.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    std::fs::read(
+        state
+            .paths
+            .instance_dir(&inst.dir_name)
+            .join("import-manual.json"),
+    )
+    .ok()
+    .and_then(|b| serde_json::from_slice(&b).ok())
+    .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -474,7 +629,12 @@ pub struct ExportOptions {
 
 /// Export an instance as `.mrpack`. Modrinth-identified files are referenced by
 /// URL + hashes; everything else that is selected goes into `overrides/`.
-pub async fn export_mrpack(state: &AppState, inst: &Instance, dest: &Path, o: &ExportOptions) -> AppResult<usize> {
+pub async fn export_mrpack(
+    state: &AppState,
+    inst: &Instance,
+    dest: &Path,
+    o: &ExportOptions,
+) -> AppResult<usize> {
     use std::io::Write;
     let game = state.paths.game_dir(&inst.dir_name);
     let recs: Vec<local::Installed> = ["mod", "resourcepack", "shader"]
@@ -482,20 +642,52 @@ pub async fn export_mrpack(state: &AppState, inst: &Instance, dest: &Path, o: &E
         .flat_map(|k| local::scan(&state.db, &state.paths, inst, k).unwrap_or_default())
         .filter(|r| r.enabled)
         .collect();
-    let mr_ids: Vec<String> = recs.iter().filter(|r| r.source == "modrinth").filter_map(|r| r.version_id.clone()).collect();
-    let versions = modrinth::Modrinth::new(state.client()).versions_by_ids(&mr_ids).await?;
+    let mr_ids: Vec<String> = recs
+        .iter()
+        .filter(|r| r.source == "modrinth")
+        .filter_map(|r| r.version_id.clone())
+        .collect();
+    let versions = modrinth::Modrinth::new(state.client())
+        .versions_by_ids(&mr_ids)
+        .await?;
     let mut files = Vec::new();
     let mut referenced: Vec<String> = Vec::new();
     for r in &recs {
-        let Some(v) = versions.iter().find(|v| Some(&v.id) == r.version_id.as_ref()) else { continue };
-        let Some(f) = v.files.iter().find(|f| f.file_name == r.file_name || (f.sha1.is_some() && f.sha1 == r.sha1)) else { continue };
-        let (Some(url), Some(sha1), Some(sha512)) = (&f.url, &f.sha1, &f.sha512) else { continue };
+        let Some(v) = versions
+            .iter()
+            .find(|v| Some(&v.id) == r.version_id.as_ref())
+        else {
+            continue;
+        };
+        let Some(f) = v
+            .files
+            .iter()
+            .find(|f| f.file_name == r.file_name || (f.sha1.is_some() && f.sha1 == r.sha1))
+        else {
+            continue;
+        };
+        let (Some(url), Some(sha1), Some(sha512)) = (&f.url, &f.sha1, &f.sha512) else {
+            continue;
+        };
         let folder = crate::content::folder_for(&r.kind)?;
         let path = format!("{folder}/{}", r.file_name);
         files.push(MrFile {
             path: path.clone(),
-            hashes: HashMap::from([("sha1".to_string(), sha1.clone()), ("sha512".to_string(), sha512.clone())]),
-            env: Some(HashMap::from([("client".into(), "required".into()), ("server".into(), if r.client_side.as_deref() == Some("required") { "unsupported".into() } else { "optional".into() })])),
+            hashes: HashMap::from([
+                ("sha1".to_string(), sha1.clone()),
+                ("sha512".to_string(), sha512.clone()),
+            ]),
+            env: Some(HashMap::from([
+                ("client".into(), "required".into()),
+                (
+                    "server".into(),
+                    if r.client_side.as_deref() == Some("required") {
+                        "unsupported".into()
+                    } else {
+                        "optional".into()
+                    },
+                ),
+            ])),
             downloads: vec![url.clone()],
             file_size: f.size,
         });
@@ -508,16 +700,29 @@ pub async fn export_mrpack(state: &AppState, inst: &Instance, dest: &Path, o: &E
         ("neoforge", Some(v)) => deps.insert("neoforge".into(), v.clone()),
         _ => None,
     };
-    let index = MrIndex { format_version: 1, game: "minecraft".into(), version_id: o.version.clone(), name: o.name.clone(), summary: o.summary.clone(), files, dependencies: deps };
+    let index = MrIndex {
+        format_version: 1,
+        game: "minecraft".into(),
+        version_id: o.version.clone(),
+        name: o.name.clone(),
+        summary: o.summary.clone(),
+        files,
+        dependencies: deps,
+    };
     let tmp = crate::download::part_path(dest);
     let mut w = zip::ZipWriter::new(std::fs::File::create(&tmp)?);
-    w.start_file("modrinth.index.json", zip::write::SimpleFileOptions::default())?;
+    w.start_file(
+        "modrinth.index.json",
+        zip::write::SimpleFileOptions::default(),
+    )?;
     w.write_all(&serde_json::to_vec_pretty(&index)?)?;
     let include = o.include.clone();
     let referenced2 = referenced.clone();
     archive::add_dir(&mut w, &game, "overrides", &|rel: &str| {
         let top = rel.split('/').next().unwrap_or("");
-        include.iter().any(|i| i == top) && !referenced2.iter().any(|r| r == rel) && !rel.ends_with(".disabled")
+        include.iter().any(|i| i == top)
+            && !referenced2.iter().any(|r| r == rel)
+            && !rel.ends_with(".disabled")
     })?;
     w.finish()?;
     std::fs::rename(&tmp, dest)?;
@@ -530,14 +735,32 @@ mod tests {
     use std::io::Write;
 
     fn mrf(path: &str, url: &str) -> MrFile {
-        MrFile { path: path.into(), hashes: HashMap::from([("sha1".into(), "a".into())]), env: None, downloads: vec![url.into()], file_size: 1 }
+        MrFile {
+            path: path.into(),
+            hashes: HashMap::from([("sha1".into(), "a".into())]),
+            env: None,
+            downloads: vec![url.into()],
+            file_size: 1,
+        }
     }
 
     #[test]
     fn mrpack_file_validation() {
-        assert!(validate_mr_file(&mrf("mods/a.jar", "https://cdn.modrinth.com/data/x/a.jar")).is_ok());
-        assert_eq!(validate_mr_file(&mrf("../../evil.jar", "https://cdn.modrinth.com/a")).unwrap_err().code, "unsafe_archive");
-        assert_eq!(validate_mr_file(&mrf("mods/a.jar", "https://evil.example.com/a.jar")).unwrap_err().code, "untrusted_host");
+        assert!(
+            validate_mr_file(&mrf("mods/a.jar", "https://cdn.modrinth.com/data/x/a.jar")).is_ok()
+        );
+        assert_eq!(
+            validate_mr_file(&mrf("../../evil.jar", "https://cdn.modrinth.com/a"))
+                .unwrap_err()
+                .code,
+            "unsafe_archive"
+        );
+        assert_eq!(
+            validate_mr_file(&mrf("mods/a.jar", "https://evil.example.com/a.jar"))
+                .unwrap_err()
+                .code,
+            "untrusted_host"
+        );
         assert!(validate_mr_file(&mrf("mods/a.jar", "http://cdn.modrinth.com/a.jar")).is_err());
         let mut f = mrf("mods/a.jar", "https://github.com/a");
         f.hashes.clear();
@@ -546,13 +769,34 @@ mod tests {
 
     #[test]
     fn loaders_from_dependencies() {
-        let d = HashMap::from([("minecraft".to_string(), "1.21.1".to_string()), ("fabric-loader".to_string(), "0.16.0".to_string())]);
-        assert_eq!(mr_loader(&d).unwrap(), ("fabric".into(), Some("0.16.0".into())));
+        let d = HashMap::from([
+            ("minecraft".to_string(), "1.21.1".to_string()),
+            ("fabric-loader".to_string(), "0.16.0".to_string()),
+        ]);
+        assert_eq!(
+            mr_loader(&d).unwrap(),
+            ("fabric".into(), Some("0.16.0".into()))
+        );
         let q = HashMap::from([("quilt-loader".to_string(), "0.1".to_string())]);
         assert!(mr_loader(&q).is_err());
-        let cf = CfMinecraft { version: "1.20.1".into(), mod_loaders: vec![CfLoader { id: "forge-47.2.0".into(), primary: true }] };
-        assert_eq!(cf_loader(&cf).unwrap(), ("forge".into(), Some("47.2.0".into())));
-        let cf = CfMinecraft { version: "1.20.1".into(), mod_loaders: vec![CfLoader { id: "neoforge-1.20.1-47.1.106".into(), primary: true }] };
+        let cf = CfMinecraft {
+            version: "1.20.1".into(),
+            mod_loaders: vec![CfLoader {
+                id: "forge-47.2.0".into(),
+                primary: true,
+            }],
+        };
+        assert_eq!(
+            cf_loader(&cf).unwrap(),
+            ("forge".into(), Some("47.2.0".into()))
+        );
+        let cf = CfMinecraft {
+            version: "1.20.1".into(),
+            mod_loaders: vec![CfLoader {
+                id: "neoforge-1.20.1-47.1.106".into(),
+                primary: true,
+            }],
+        };
         assert_eq!(cf_loader(&cf).unwrap().1.as_deref(), Some("47.1.106"));
     }
 

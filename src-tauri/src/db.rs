@@ -126,7 +126,9 @@ impl Db {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        let db = Self { conn: Mutex::new(conn) };
+        let db = Self {
+            conn: Mutex::new(conn),
+        };
         db.migrate()?;
         Ok(db)
     }
@@ -148,7 +150,9 @@ impl Db {
     }
 
     pub fn schema_version(&self) -> AppResult<i64> {
-        Ok(self.conn().pragma_query_value(None, "user_version", |r| r.get(0))?)
+        Ok(self
+            .conn()
+            .pragma_query_value(None, "user_version", |r| r.get(0))?)
     }
 
     pub fn conn(&self) -> MutexGuard<'_, Connection> {
@@ -215,7 +219,10 @@ mod tests {
         }
         let db = Db::open(&p).unwrap();
         assert_eq!(db.schema_version().unwrap(), 2);
-        let n: i64 = db.conn().query_row("SELECT COUNT(*) FROM instances", [], |r| r.get(0)).unwrap();
+        let n: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM instances", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(n, 1);
     }
 }

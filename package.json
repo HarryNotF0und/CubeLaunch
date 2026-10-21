@@ -7,7 +7,11 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src",
+    "test": "vitest run",
+    "check": "tsc --noEmit && eslint src && vitest run"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.3.1",

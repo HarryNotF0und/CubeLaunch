@@ -3,7 +3,7 @@
 //! Chinese characters or quotes need no escaping.
 
 use crate::error::{AppError, AppResult};
-use crate::meta::mojang::{flatten_args, resolve_library, Env, VersionJson};
+use crate::meta::mojang::{Env, VersionJson, flatten_args, resolve_library};
 use crate::paths::Paths;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -136,7 +136,10 @@ fn has_arg_var(v: &VersionJson, var: &str) -> bool {
             return true;
         }
     }
-    v.minecraft_arguments.as_deref().map(|m| m.contains(&needle)).unwrap_or(false)
+    v.minecraft_arguments
+        .as_deref()
+        .map(|m| m.contains(&needle))
+        .unwrap_or(false)
 }
 
 pub fn build(spec: &LaunchSpec) -> AppResult<LaunchCommand> {
@@ -145,17 +148,23 @@ pub fn build(spec: &LaunchSpec) -> AppResult<LaunchCommand> {
     let game_dir = paths.game_dir(&spec.instance_dir_name);
     let natives_dir = paths.natives_dir(&spec.instance_dir_name);
     let libs_dir = paths.libraries_dir();
-    let main_class = v.main_class.clone().ok_or_else(|| AppError::new("invalid_meta", "版本信息缺少主类（mainClass）"))?;
+    let main_class = v
+        .main_class
+        .clone()
+        .ok_or_else(|| AppError::new("invalid_meta", "版本信息缺少主类（mainClass）"))?;
 
     // ---- classpath & natives
     let mut env = spec.env.clone();
     let custom_res = !spec.fullscreen && spec.width.is_some() && spec.height.is_some();
-    env.features.insert("has_custom_resolution".into(), custom_res);
+    env.features
+        .insert("has_custom_resolution".into(), custom_res);
     env.features.insert("is_demo_user".into(), false);
     let quick_play = spec.join_server.is_some() && has_arg_var(v, "quickPlayMultiplayer");
     env.features.insert("has_quick_plays_support".into(), false);
-    env.features.insert("is_quick_play_multiplayer".into(), quick_play);
-    env.features.insert("is_quick_play_singleplayer".into(), false);
+    env.features
+        .insert("is_quick_play_multiplayer".into(), quick_play);
+    env.features
+        .insert("is_quick_play_singleplayer".into(), false);
     env.features.insert("is_quick_play_realms".into(), false);
 
     let mut classpath: Vec<PathBuf> = Vec::new();
@@ -174,13 +183,26 @@ pub fn build(spec: &LaunchSpec) -> AppResult<LaunchCommand> {
     let jar = paths.version_jar(&v.id);
     classpath.push(jar);
     let sep = if env.os == "windows" { ";" } else { ":" };
-    let cp_string = classpath.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>().join(sep);
+    let cp_string = classpath
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join(sep);
 
     // ---- assets
-    let asset_id = v.asset_index.as_ref().map(|a| a.id.clone()).or_else(|| v.assets.clone()).unwrap_or_else(|| "legacy".into());
+    let asset_id = v
+        .asset_index
+        .as_ref()
+        .map(|a| a.id.clone())
+        .or_else(|| v.assets.clone())
+        .unwrap_or_else(|| "legacy".into());
     let assets_root = paths.assets_dir();
     let game_assets = if asset_id == "legacy" || asset_id == "pre-1.6" {
-        if asset_id == "pre-1.6" { game_dir.join("resources") } else { assets_root.join("virtual").join("legacy") }
+        if asset_id == "pre-1.6" {
+            game_dir.join("resources")
+        } else {
+            assets_root.join("virtual").join("legacy")
+        }
     } else {
         assets_root.clone()
     };
@@ -198,21 +220,33 @@ pub fn build(spec: &LaunchSpec) -> AppResult<LaunchCommand> {
     vars.insert("assets_index_name", asset_id.clone());
     vars.insert("auth_uuid", spec.auth.uuid.clone());
     vars.insert("auth_access_token", spec.auth.access_token.clone());
-    vars.insert("auth_session", format!("token:{}:{}", spec.auth.access_token, spec.auth.uuid));
+    vars.insert(
+        "auth_session",
+        format!("token:{}:{}", spec.auth.access_token, spec.auth.uuid),
+    );
     vars.insert("auth_xuid", spec.auth.xuid.clone());
     vars.insert("clientid", String::new());
     vars.insert("user_type", spec.auth.user_type.clone());
     vars.insert("user_properties", "{}".into());
-    vars.insert("version_type", v.kind.clone().unwrap_or_else(|| "release".into()));
+    vars.insert(
+        "version_type",
+        v.kind.clone().unwrap_or_else(|| "release".into()),
+    );
     vars.insert("resolution_width", spec.width.unwrap_or(854).to_string());
     vars.insert("resolution_height", spec.height.unwrap_or(480).to_string());
-    vars.insert("natives_directory", natives_dir.to_string_lossy().to_string());
+    vars.insert(
+        "natives_directory",
+        natives_dir.to_string_lossy().to_string(),
+    );
     vars.insert("launcher_name", LAUNCHER_NAME.into());
     vars.insert("launcher_version", env!("CARGO_PKG_VERSION").into());
     vars.insert("classpath", cp_string);
     vars.insert("classpath_separator", sep.into());
     vars.insert("library_directory", libs_dir.to_string_lossy().to_string());
-    vars.insert("quickPlayMultiplayer", spec.join_server.clone().unwrap_or_default());
+    vars.insert(
+        "quickPlayMultiplayer",
+        spec.join_server.clone().unwrap_or_default(),
+    );
     vars.insert("quickPlayPath", String::new());
 
     let mut args: Vec<String> = Vec::new();
@@ -223,7 +257,12 @@ pub fn build(spec: &LaunchSpec) -> AppResult<LaunchCommand> {
     }
     // ---- console output as UTF-8 so logs with non-ASCII paths/names decode correctly
     //      (`stdout.encoding` for Java 18+, `sun.stdout.encoding` for older JVMs)
-    for p in ["-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8"] {
+    for p in [
+        "-Dstdout.encoding=UTF-8",
+        "-Dstderr.encoding=UTF-8",
+        "-Dsun.stdout.encoding=UTF-8",
+        "-Dsun.stderr.encoding=UTF-8",
+    ] {
         args.push(p.into());
     }
     // ---- user / default JVM args (version defaults minus heap flags we manage)
@@ -255,23 +294,29 @@ pub fn build(spec: &LaunchSpec) -> AppResult<LaunchCommand> {
             if env.arch == "x86" {
                 args.push("-Xss1M".into());
             }
-            args.push(substitute("-Djava.library.path=${natives_directory}", &vars));
+            args.push(substitute(
+                "-Djava.library.path=${natives_directory}",
+                &vars,
+            ));
             args.push(format!("-Dminecraft.launcher.brand={LAUNCHER_NAME}"));
-            args.push(format!("-Dminecraft.launcher.version={}", env!("CARGO_PKG_VERSION")));
+            args.push(format!(
+                "-Dminecraft.launcher.version={}",
+                env!("CARGO_PKG_VERSION")
+            ));
             args.push("-cp".into());
             args.push(vars["classpath"].clone());
         }
     }
     // ---- logging config (Mojang's log4j config also carries the Log4Shell fix)
     let mut logging_config = None;
-    if let Some(lc) = v.logging.as_ref().and_then(|l| l.client.as_ref()) {
-        if let Some(id) = &lc.file.id {
-            let p = paths.assets_dir().join("log_configs").join(id);
-            let mut lv = vars.clone();
-            lv.insert("path", p.to_string_lossy().to_string());
-            args.push(substitute(&lc.argument, &lv));
-            logging_config = Some(p);
-        }
+    if let Some(lc) = v.logging.as_ref().and_then(|l| l.client.as_ref())
+        && let Some(id) = &lc.file.id
+    {
+        let p = paths.assets_dir().join("log_configs").join(id);
+        let mut lv = vars.clone();
+        lv.insert("path", p.to_string_lossy().to_string());
+        args.push(substitute(&lc.argument, &lv));
+        logging_config = Some(p);
     }
     args.push(main_class);
     // ---- game args
@@ -290,7 +335,12 @@ pub fn build(spec: &LaunchSpec) -> AppResult<LaunchCommand> {
     }
     // legacy versions without the resolution feature
     if custom_res && !has_arg_var(v, "resolution_width") {
-        args.extend(["--width".into(), vars["resolution_width"].clone(), "--height".into(), vars["resolution_height"].clone()]);
+        args.extend([
+            "--width".into(),
+            vars["resolution_width"].clone(),
+            "--height".into(),
+            vars["resolution_height"].clone(),
+        ]);
     }
     if spec.fullscreen {
         args.push("--fullscreen".into());
@@ -314,13 +364,15 @@ pub fn build(spec: &LaunchSpec) -> AppResult<LaunchCommand> {
 fn split_server(s: &str) -> (String, String) {
     let s = s.trim();
     // [ipv6]:port
-    if let Some(rest) = s.strip_prefix('[') {
-        if let Some((h, p)) = rest.split_once("]:") {
-            return (h.to_string(), p.to_string());
-        }
+    if let Some(rest) = s.strip_prefix('[')
+        && let Some((h, p)) = rest.split_once("]:")
+    {
+        return (h.to_string(), p.to_string());
     }
     match s.rsplit_once(':') {
-        Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) && !h.contains(':') => (h.to_string(), p.to_string()),
+        Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) && !h.contains(':') => {
+            (h.to_string(), p.to_string())
+        }
         _ => (s.to_string(), "25565".to_string()),
     }
 }
@@ -350,7 +402,12 @@ mod tests {
             jvm_args: vec![],
             game_args: vec![],
             join_server: None,
-            env: Env { os: "windows".into(), os_version: "10.0.26200".into(), arch: "x86_64".into(), features: Default::default() },
+            env: Env {
+                os: "windows".into(),
+                os_version: "10.0.26200".into(),
+                arch: "x86_64".into(),
+                features: Default::default(),
+            },
         }
     }
 
@@ -370,7 +427,9 @@ mod tests {
     }
 
     fn idx(args: &[String], k: &str) -> usize {
-        args.iter().position(|a| a == k).unwrap_or_else(|| panic!("missing {k} in {args:?}"))
+        args.iter()
+            .position(|a| a == k)
+            .unwrap_or_else(|| panic!("missing {k} in {args:?}"))
     }
 
     #[test]
@@ -380,13 +439,25 @@ mod tests {
         let a = &c.args;
         assert_eq!(a[0], "-Xmx4096m");
         assert_eq!(a[1], "-Xms1024m");
-        assert!(a.contains(&"-XX:+UseCompactObjectHeaders".to_string()), "default-user-jvm applied");
-        assert!(!a.iter().any(|x| x == "-Xmx4G" || x == "-Xms2G"), "version default heap flags dropped");
+        assert!(
+            a.contains(&"-XX:+UseCompactObjectHeaders".to_string()),
+            "default-user-jvm applied"
+        );
+        assert!(
+            !a.iter().any(|x| x == "-Xmx4G" || x == "-Xms2G"),
+            "version default heap flags dropped"
+        );
         let gd = &a[idx(a, "--gameDir") + 1];
-        assert!(gd.contains("生存 实例 #1") && gd.ends_with("minecraft"), "{gd}");
+        assert!(
+            gd.contains("生存 实例 #1") && gd.ends_with("minecraft"),
+            "{gd}"
+        );
         assert_eq!(a[idx(a, "--username") + 1], "Steve");
         assert_eq!(a[idx(a, "--width") + 1], "1280");
-        assert!(!a.iter().any(|x| x.contains("${")), "all vars substituted: {a:?}");
+        assert!(
+            !a.iter().any(|x| x.contains("${")),
+            "all vars substituted: {a:?}"
+        );
         // classpath: only platform libs, version jar last, ';' separated on windows
         let cp = &a[idx(a, "-cp") + 1];
         assert!(cp.contains("lwjgl-3.4.3.jar"));
@@ -395,7 +466,11 @@ mod tests {
         assert_eq!(cp.matches(';').count(), 1);
         // logging config before main class, main class before game args
         let main = idx(a, "net.minecraft.client.main.Main");
-        assert!(a[..main].iter().any(|x| x.starts_with("-Dlog4j.configurationFile=")));
+        assert!(
+            a[..main]
+                .iter()
+                .any(|x| x.starts_with("-Dlog4j.configurationFile="))
+        );
         assert!(idx(a, "--username") > main);
         assert!(!a.contains(&"--quickPlayMultiplayer".to_string()));
     }
@@ -410,7 +485,10 @@ mod tests {
         assert!(a.contains(&"-XX:+UseG1GC".to_string()));
         assert!(!a.contains(&"-XX:+UseCompactObjectHeaders".to_string()));
         assert!(!a.iter().any(|x| x.starts_with("-Xms")));
-        assert_eq!(a[idx(&a, "--quickPlayMultiplayer") + 1], "mc.example.com:25566");
+        assert_eq!(
+            a[idx(&a, "--quickPlayMultiplayer") + 1],
+            "mc.example.com:25566"
+        );
     }
 
     #[test]
@@ -427,7 +505,10 @@ mod tests {
         let c = build(&s).unwrap();
         let a = &c.args;
         assert!(a.iter().any(|x| x.starts_with("-Djava.library.path=")));
-        assert_eq!(a[idx(a, "--session") + 1], "token:TOKEN:0123456789abcdef0123456789abcdef");
+        assert_eq!(
+            a[idx(a, "--session") + 1],
+            "token:TOKEN:0123456789abcdef0123456789abcdef"
+        );
         assert_eq!(a[idx(a, "--userProperties") + 1], "{}");
         assert_eq!(a[idx(a, "--server") + 1], "play.example.com");
         assert_eq!(a[idx(a, "--port") + 1], "25565");
@@ -448,7 +529,10 @@ mod tests {
 
     #[test]
     fn splitting_user_args() {
-        assert_eq!(split_args(r#"-Da=1  -Db="x y" 'z w'"#).unwrap(), vec!["-Da=1", "-Db=x y", "z w"]);
+        assert_eq!(
+            split_args(r#"-Da=1  -Db="x y" 'z w'"#).unwrap(),
+            vec!["-Da=1", "-Db=x y", "z w"]
+        );
         assert_eq!(split_args(r#"-D"q\"q""#).unwrap(), vec![r#"-Dq"q"#]);
         assert_eq!(split_args("").unwrap(), Vec::<String>::new());
         assert!(split_args("\"abc").is_err());
