@@ -4,6 +4,7 @@
 pub mod curseforge;
 pub mod install;
 pub mod local;
+pub mod modmeta;
 pub mod modrinth;
 pub mod resolver;
 

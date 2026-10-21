@@ -268,6 +268,8 @@ pub struct IntegrityReport {
     pub missing_dependencies: Vec<String>,
     pub duplicate_mods: Vec<String>,
     pub wrong_loader: Vec<String>,
+    /// Version constraints declared inside the mod jars that are not met.
+    pub declared_conflicts: Vec<String>,
     pub manual_downloads: Vec<modpack::ManualFile>,
 }
 
@@ -327,7 +329,18 @@ pub async fn check_integrity(state: S<'_>, instance_id: String) -> AppResult<Int
             }
         }
     }
-    Ok(IntegrityReport { files_ok, files_message, missing_dependencies: missing, duplicate_mods: dups, wrong_loader: wrong, manual_downloads: modpack::manual_files(&state, &inst) })
+    let mods_dir = local::folder(&state.paths, &inst, "mod")?;
+    let metas: Vec<content::modmeta::ModMeta> = mods.iter().filter(|m| m.enabled).flat_map(|m| content::modmeta::read_jar(&mods_dir.join(&m.file_name))).collect();
+    let declared: Vec<String> = content::modmeta::check(&metas, &content::install::builtins(&inst)).iter().map(|v| v.describe()).collect();
+    Ok(IntegrityReport {
+        files_ok,
+        files_message,
+        missing_dependencies: missing,
+        duplicate_mods: dups,
+        wrong_loader: wrong,
+        declared_conflicts: declared,
+        manual_downloads: modpack::manual_files(&state, &inst),
+    })
 }
 
 /// Install required dependencies that are missing (Modrinth-identified mods only).

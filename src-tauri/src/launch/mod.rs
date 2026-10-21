@@ -303,23 +303,13 @@ pub async fn launch(state: Arc<AppState>, instance_id: &str, account_id: Option<
     state.emit("game://started", &rg);
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(bool, String)>();
+    // Read raw bytes and decode lossily: a line in an unexpected encoding must
+    // never stop the reader, or the child would block on a full pipe.
     if let Some(out) = child.stdout.take() {
-        let tx = tx.clone();
-        tokio::spawn(async move {
-            let mut r = tokio::io::BufReader::new(out).lines();
-            while let Ok(Some(l)) = r.next_line().await {
-                let _ = tx.send((false, l));
-            }
-        });
+        tokio::spawn(pump_lines(out, false, tx.clone()));
     }
     if let Some(err) = child.stderr.take() {
-        let tx = tx.clone();
-        tokio::spawn(async move {
-            let mut r = tokio::io::BufReader::new(err).lines();
-            while let Ok(Some(l)) = r.next_line().await {
-                let _ = tx.send((true, l));
-            }
-        });
+        tokio::spawn(pump_lines(err, true, tx.clone()));
     }
     drop(tx);
     // batch log events to keep IPC cheap
@@ -396,6 +386,23 @@ pub async fn launch(state: Arc<AppState>, instance_id: &str, account_id: Option<
         }
     });
     Ok(rg)
+}
+
+async fn pump_lines<R: tokio::io::AsyncRead + Unpin>(r: R, is_err: bool, tx: tokio::sync::mpsc::UnboundedSender<(bool, String)>) {
+    let mut r = tokio::io::BufReader::new(r);
+    let mut buf = Vec::with_capacity(512);
+    loop {
+        buf.clear();
+        match r.read_until(b'\n', &mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                while matches!(buf.last(), Some(b'\n' | b'\r')) {
+                    buf.pop();
+                }
+                let _ = tx.send((is_err, String::from_utf8_lossy(&buf).into_owned()));
+            }
+        }
+    }
 }
 
 pub fn kill(state: &AppState, instance_id: &str) -> AppResult<()> {

@@ -221,6 +221,11 @@ pub fn build(spec: &LaunchSpec) -> AppResult<LaunchCommand> {
     if let Some(min) = spec.min_mb {
         args.push(format!("-Xms{}m", min.min(spec.max_mb)));
     }
+    // ---- console output as UTF-8 so logs with non-ASCII paths/names decode correctly
+    //      (`stdout.encoding` for Java 18+, `sun.stdout.encoding` for older JVMs)
+    for p in ["-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8"] {
+        args.push(p.into());
+    }
     // ---- user / default JVM args (version defaults minus heap flags we manage)
     if spec.jvm_args.is_empty() {
         if let Some(a) = &v.arguments {

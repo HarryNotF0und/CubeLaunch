@@ -7,6 +7,7 @@ use super::*;
 use crate::download::{FileSpec, Hash};
 use crate::instance::{self, Instance};
 use crate::jobs::JobCtx;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,7 +78,7 @@ async fn install_versions(
     versions: &[ContentVersion],
     staging: &std::path::Path,
 ) -> AppResult<()> {
-    let mut planned = Vec::new();
+    let mut planned: Vec<Planned> = Vec::new();
     let mut files = Vec::new();
     for it in items {
         let v = versions
@@ -99,6 +100,8 @@ async fn install_versions(
     }
     ctx.phase("下载内容");
     ctx.download(files).await?;
+    ctx.installing("检查模组声明的依赖版本");
+    verify_declared_constraints(ctx, state, inst, &mut planned, staging).await?;
     ctx.installing("安装到实例");
     state.ensure_not_running(&inst.id)?;
     let existing = local::scan(&state.db, &state.paths, inst, "mod").unwrap_or_default();
@@ -140,6 +143,123 @@ async fn install_versions(
         )?;
     }
     Ok(())
+}
+
+pub fn builtins(inst: &Instance) -> super::modmeta::Builtins {
+    super::modmeta::Builtins {
+        minecraft: inst.mc_version.clone(),
+        loader: inst.loader.clone(),
+        loader_version: inst.loader_version.clone().unwrap_or_default(),
+        java_major: 0,
+    }
+}
+
+type Planned = (JobItem, ContentVersion, ContentFile, String);
+
+/// Check the version constraints declared inside the downloaded jars against each
+/// other and the instance's existing mods. When a planned dependency violates a
+/// constraint, older versions of that dependency are tried (newest first). Nothing
+/// is moved into the instance if a conflict remains.
+async fn verify_declared_constraints(ctx: &JobCtx, state: &AppState, inst: &Instance, planned: &mut [Planned], staging: &std::path::Path) -> AppResult<()> {
+    use super::modmeta::{self, ModMeta};
+    let mods_dir = local::folder(&state.paths, inst, "mod")?;
+    let replaced: Vec<String> = planned.iter().map(|p| p.0.project_id.clone()).collect();
+    let mut existing: Vec<ModMeta> = Vec::new();
+    for r in local::scan(&state.db, &state.paths, inst, "mod")? {
+        if !r.enabled || r.project_id.as_ref().map(|p| replaced.contains(p)).unwrap_or(false) {
+            continue;
+        }
+        existing.extend(modmeta::read_jar(&mods_dir.join(&r.file_name)));
+    }
+    let b = builtins(inst);
+    let staged_meta = |planned: &[Planned]| -> Vec<(usize, Vec<ModMeta>)> {
+        planned.iter().enumerate().filter(|(_, p)| p.0.kind == "mod").map(|(i, p)| (i, modmeta::read_jar(&staging.join(&p.3)))).collect()
+    };
+    let relevant = |metas: &[(usize, Vec<ModMeta>)], all: &[ModMeta]| -> Vec<(modmeta::Violation, Option<usize>)> {
+        let staged_ids: HashMap<String, usize> = metas.iter().flat_map(|(i, ms)| ms.iter().map(move |m| (m.id.clone(), *i))).collect();
+        let staged_files: Vec<String> = metas.iter().flat_map(|(_, ms)| ms.iter().map(|m| m.file.clone())).collect();
+        modmeta::check(all, &b)
+            .into_iter()
+            .filter(|v| v.kind != "missing")
+            .filter_map(|v| {
+                // the planned item to change: the dependency if staged, else the mod declaring it
+                let target = staged_ids.get(&v.dep_id).copied().or_else(|| if staged_files.contains(&v.file) { staged_ids.get(&v.mod_id).copied() } else { None });
+                if target.is_some() || staged_files.contains(&v.file) {
+                    Some((v, target))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+    let mr = modrinth::Modrinth::new(state.client());
+    let filter = filter_for("mod", inst, &[])?;
+    let mut tried: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for _round in 0..4 {
+        let metas = staged_meta(planned);
+        let all: Vec<ModMeta> = existing.iter().cloned().chain(metas.iter().flat_map(|(_, m)| m.clone())).collect();
+        let issues = relevant(&metas, &all);
+        if issues.is_empty() {
+            return Ok(());
+        }
+        // pick one planned item to swap: prefer a dependency (not the requested root)
+        let Some((viol, Some(idx))) = issues.iter().find(|(_, t)| t.map(|i| planned[i].0.dependency_of.is_some()).unwrap_or(false)).cloned().or_else(|| issues.first().cloned()) else {
+            break;
+        };
+        let item = planned[idx].0.clone();
+        if item.source != "modrinth" || !tried.insert(item.project_id.clone()) {
+            break;
+        }
+        ctx.installing(format!("为满足 {} 的要求，正在查找合适的 {} 版本", viol.mod_name, item.title));
+        let mut candidates = mr.versions(&item.project_id, &filter).await?;
+        candidates.sort_by(|a, b| b.date_published.cmp(&a.date_published));
+        let mut fixed = false;
+        for cand in candidates.into_iter().filter(|c| c.id != item.version_id).take(10) {
+            ctx.check()?;
+            let Some(f) = cand.primary_file().cloned() else { continue };
+            let (Some(url), Ok(name)) = (f.url.clone(), safe_file_name(&f.file_name).map(String::from)) else { continue };
+            let dest = staging.join("alt").join(&name);
+            let mut spec = FileSpec::new(url, &dest).size(Some(f.size));
+            spec.hash = f.sha512.clone().map(Hash::Sha512).or_else(|| f.sha1.clone().map(Hash::sha1));
+            ctx.job.progress.total_bytes.fetch_add(f.size, std::sync::atomic::Ordering::Relaxed);
+            ctx.engine().download_one(&spec, &ctx.job.progress, &ctx.control()).await?;
+            // test with the candidate in place (original stays staged until accepted)
+            if planned.iter().any(|p| p.3 == name) {
+                continue;
+            }
+            let mut trial = planned.to_vec();
+            std::fs::rename(&dest, staging.join(&name))?;
+            trial[idx].1 = cand.clone();
+            trial[idx].2 = f.clone();
+            trial[idx].3 = name.clone();
+            trial[idx].0.version_id = cand.id.clone();
+            let tm = staged_meta(&trial);
+            let tall: Vec<ModMeta> = existing.iter().cloned().chain(tm.iter().flat_map(|(_, m)| m.clone())).collect();
+            let still = relevant(&tm, &tall).into_iter().any(|(_, t)| t == Some(idx));
+            if still {
+                let _ = std::fs::remove_file(staging.join(&name));
+            } else {
+                let _ = std::fs::remove_file(staging.join(&planned[idx].3));
+                planned[idx] = trial[idx].clone();
+                fixed = true;
+                tracing::info!("constraint fix: {} -> {}", item.title, cand.version_number);
+                break;
+            }
+        }
+        if !fixed {
+            break;
+        }
+    }
+    let metas = staged_meta(planned);
+    let all: Vec<ModMeta> = existing.iter().cloned().chain(metas.iter().flat_map(|(_, m)| m.clone())).collect();
+    let issues = relevant(&metas, &all);
+    if issues.is_empty() {
+        return Ok(());
+    }
+    Err(AppError::new(
+        "constraint_conflict",
+        format!("模组声明的依赖版本不满足，已取消安装：{}", issues.iter().map(|(v, _)| v.describe()).collect::<Vec<_>>().join("；")),
+    ))
 }
 
 // ---------------------------------------------------------------------------

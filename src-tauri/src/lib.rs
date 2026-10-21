@@ -55,6 +55,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for RedactingWriter {
 
 /// Logging to `<root>/logs/launcher.<date>.log` (daily rotation, 7 files, redacted).
 pub fn init_logging(paths: &paths::Paths) -> Option<tracing_appender::non_blocking::WorkerGuard> {
+    let _ = std::fs::create_dir_all(paths.logs_dir());
     let appender = tracing_appender::rolling::Builder::new()
         .rotation(tracing_appender::rolling::Rotation::DAILY)
         .filename_prefix("launcher")
