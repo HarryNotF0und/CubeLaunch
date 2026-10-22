@@ -43,7 +43,7 @@ export function HomePage() {
         <h1>主页</h1>
       </div>
       {!current ? (
-        <div className="panel">
+        <div className="panel" style={{ marginBottom: "var(--sp5)" }}>
           <Empty icon={<Boxes size={40} />} title="还没有游戏实例" action={<Button variant="primary" onClick={() => setCreating(true)}><Plus size={15} /> 新建实例</Button>}>
             实例是一个独立的游戏目录，拥有自己的模组、配置和存档。同一个 Minecraft 版本可以创建多个实例。
           </Empty>
