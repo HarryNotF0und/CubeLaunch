@@ -268,7 +268,7 @@ export function SearchInput({ value, onChange, placeholder, autoFocus }: { value
 const iconColors = ["#3f8f5a", "#3d7bbd", "#a35fb8", "#c27a2c", "#b84a4a", "#3b9a9a", "#6c6fbf", "#8a8f3a"];
 const builtinIcons: Record<string, string> = { grass: "#5a9e3e", stone: "#7d8288", diamond: "#3fb8c8", redstone: "#c43b3b", gold: "#d5a62b", ender: "#1f6f63" };
 
-export function InstanceIcon({ inst, size = "md", data }: { inst: Pick<Instance, "name" | "icon" | "id">; size?: "sm" | "md" | "lg"; data?: string | null }) {
+export function InstanceIcon({ inst, size = "md", data }: { inst: Pick<Instance, "name" | "icon" | "id" | "loader">; size?: "sm" | "md" | "lg"; data?: string | null }) {
   const cls = `inst-icon ${size === "md" ? "" : size}`;
   if (inst.icon === "custom" && data) {
     return (
@@ -280,7 +280,8 @@ export function InstanceIcon({ inst, size = "md", data }: { inst: Pick<Instance,
   let hash = 0;
   for (const c of inst.id) hash = (hash * 31 + c.charCodeAt(0)) >>> 0;
   const bg = (inst.icon && builtinIcons[inst.icon]) || iconColors[hash % iconColors.length];
-  const ch = [...inst.name.trim()][0]?.toUpperCase() ?? "?";
+  // Vanilla instances always show "V"; others use the first letter of the name.
+  const ch = inst.loader === "vanilla" ? "V" : ([...inst.name.trim()][0]?.toUpperCase() ?? "?");
   return (
     <div className={cls} style={{ background: bg }} aria-hidden>
       {ch}
