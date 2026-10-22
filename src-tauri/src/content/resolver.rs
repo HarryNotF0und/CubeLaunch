@@ -71,6 +71,9 @@ pub async fn plan(
         .map(|i| (i.project_id.as_str(), i))
         .collect();
     let mut visited: HashSet<String> = HashSet::new();
+    let mut projects = HashMap::<String, Project>::new();
+    let mut selected = HashMap::<String, String>::new();
+    let mut pins = HashMap::<String, String>::new();
     let mut titles: HashMap<String, String> = HashMap::new();
     let mut incompatible: Vec<(String, String)> = Vec::new(); // (project, by)
     let mut queue: VecDeque<(String, Option<String>, String, bool)> = VecDeque::new();
@@ -82,15 +85,15 @@ pub async fn plan(
     ));
 
     while let Some((pid, vid, reason, is_root)) = queue.pop_front() {
-        if !visited.insert(pid.clone()) {
-            continue; // cycle or duplicate
-        }
-        let project = match src
-            .projects(std::slice::from_ref(&pid))
-            .await?
-            .into_iter()
-            .next()
-        {
+        let project = match projects.get(&pid).cloned() {
+            Some(p) => Some(p),
+            None => src
+                .projects(std::slice::from_ref(&pid))
+                .await?
+                .into_iter()
+                .next(),
+        };
+        let project = match project {
             Some(p) => p,
             None => {
                 out.unresolved
@@ -99,18 +102,43 @@ pub async fn plan(
             }
         };
         // Requests may use a slug; always continue with the canonical project id.
-        let canonical = project.id.clone();
-        if canonical != pid && !visited.insert(canonical.clone()) {
-            continue; // same project already reached through its id
+        projects.insert(pid.clone(), project.clone());
+        projects.insert(project.id.clone(), project.clone());
+        let pid = project.id.clone();
+        if let Some(v) = &vid {
+            if let Some(previous) = pins.get(&pid)
+                && previous != v
+            {
+                out.conflicts.push(format!(
+                    "{} 被要求使用不同的固定版本：{previous} 与 {v}（{reason} 需要）",
+                    project.title
+                ));
+                continue;
+            }
+            pins.insert(pid.clone(), v.clone());
         }
-        let pid = canonical;
+        if !visited.insert(pid.clone()) {
+            if let Some(required) = &vid
+                && selected.get(&pid) != Some(required)
+            {
+                out.conflicts.push(format!(
+                    "{} 已选择的版本与 {reason} 要求的固定版本 {required} 不一致",
+                    project.title
+                ));
+            }
+            continue;
+        }
         titles.insert(pid.clone(), project.title.clone());
         if let Some(existing) = installed_by_project.get(pid.as_str()) {
-            if !is_root {
+            if !is_root && (vid.is_none() || existing.version_id == vid) {
+                if let Some(v) = &existing.version_id {
+                    selected.insert(pid.clone(), v.clone());
+                }
                 out.satisfied.push(project.title.clone());
                 continue;
             }
             if vid.is_some() && existing.version_id == vid {
+                selected.insert(pid.clone(), vid.clone().unwrap());
                 out.warnings
                     .push(format!("{} 的这个版本已经安装", project.title));
                 continue;
@@ -174,6 +202,14 @@ pub async fn plan(
             out.unresolved.push(format!("{msg}（{reason} 需要）"));
             continue;
         };
+        if version.project_id != pid {
+            out.conflicts.push(format!(
+                "固定版本 {} 不属于项目 {}",
+                version.id, project.title
+            ));
+            continue;
+        }
+        selected.insert(pid.clone(), version.id.clone());
         if version
             .primary_file()
             .map(|f| f.url.is_none())
@@ -198,8 +234,10 @@ pub async fn plan(
             ));
         }
         for d in &version.dependencies {
-            let Some(dp) = d.project_id.clone() else {
-                continue;
+            let dp = match (&d.project_id, &d.version_id) {
+                (Some(p), _) => p.clone(),
+                (None, Some(v)) => src.version(v).await?.project_id,
+                _ => continue,
             };
             match d.kind.as_str() {
                 "required" => {
@@ -481,6 +519,55 @@ mod tests {
             version_id: None,
             kind: "mod".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn installed_dependency_is_replaced_when_pin_differs() {
+        let installed = [InstalledRef {
+            project_id: "sodium".into(),
+            file_name: "old.jar".into(),
+            version_id: Some("sodium-latest".into()),
+        }];
+        let p = plan(&fake(), &installed, &filter(), req("iris"), true)
+            .await
+            .unwrap();
+        assert!(p.satisfied.is_empty());
+        assert!(p.conflicts.is_empty());
+        let dep = p.items.iter().find(|i| i.project_id == "sodium").unwrap();
+        assert_eq!(dep.version.id, "sodium-pinned");
+        assert_eq!(dep.replaces.as_deref(), Some("old.jar"));
+    }
+
+    #[tokio::test]
+    async fn incompatible_transitive_pins_are_reported() {
+        let mut f = fake();
+        f.versions.get_mut("iris").unwrap()[0]
+            .dependencies
+            .push(Dependency {
+                project_id: Some("a".into()),
+                version_id: None,
+                kind: "required".into(),
+                file_name: None,
+            });
+        f.versions.get_mut("a").unwrap()[0]
+            .dependencies
+            .push(Dependency {
+                project_id: Some("sodium".into()),
+                version_id: Some("sodium-latest".into()),
+                kind: "required".into(),
+                file_name: None,
+            });
+        let p = plan(&f, &[], &filter(), req("iris"), true).await.unwrap();
+        assert_eq!(p.conflicts.len(), 1);
+        assert!(p.conflicts[0].contains("sodium-pinned"));
+    }
+
+    #[tokio::test]
+    async fn dependency_with_version_only_is_resolved() {
+        let mut f = fake();
+        f.versions.get_mut("iris").unwrap()[0].dependencies[0].project_id = None;
+        let p = plan(&f, &[], &filter(), req("iris"), true).await.unwrap();
+        assert!(p.items.iter().any(|i| i.version.id == "sodium-pinned"));
     }
 
     #[tokio::test]

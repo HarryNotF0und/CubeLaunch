@@ -7,7 +7,7 @@ use crate::java::JavaInstall;
 use crate::jobs::JobManager;
 use crate::paths::Paths;
 use crate::settings::{self, GlobalSettings};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 /// A running game process.
@@ -26,6 +26,7 @@ pub struct AppState {
     pub jobs: Arc<JobManager>,
     settings: RwLock<GlobalSettings>,
     pub running: Mutex<HashMap<String, RunningGame>>,
+    instance_operations: Mutex<HashSet<String>>,
     /// Kill switches for running games, keyed by instance id.
     pub kill: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
     java_cache: Mutex<Option<Vec<JavaInstall>>>,
@@ -50,6 +51,7 @@ impl AppState {
             jobs,
             settings: RwLock::new(s),
             running: Mutex::new(HashMap::new()),
+            instance_operations: Mutex::new(HashSet::new()),
             kill: Mutex::new(HashMap::new()),
             java_cache: Mutex::new(None),
             app: OnceLock::new(),
@@ -64,15 +66,32 @@ impl AppState {
     }
 
     pub fn save_settings(&self, s: GlobalSettings) -> AppResult<()> {
+        settings::validate(&s)?;
+        let mut current = self.settings.write().unwrap_or_else(|e| e.into_inner());
+        if current.download != s.download || current.proxy != s.proxy {
+            self.engine.reconfigure(s.download.clone(), &s.proxy)?;
+        }
         settings::save(&self.db, &s)?;
-        crate::net::set_mirror_mode(&s.download.mirror);
-        self.engine.reconfigure(s.download.clone(), &s.proxy)?;
-        *self.settings.write().unwrap_or_else(|e| e.into_inner()) = s;
+        if current.download.mirror != s.download.mirror {
+            crate::net::set_mirror_mode(&s.download.mirror);
+        }
+        *current = s;
         Ok(())
     }
 
     pub fn client(&self) -> reqwest::Client {
         self.engine.client()
+    }
+
+    pub async fn blocking<T, F>(self: &Arc<Self>, f: F) -> AppResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Arc<Self>) -> AppResult<T> + Send + 'static,
+    {
+        let state = self.clone();
+        tokio::task::spawn_blocking(move || f(state))
+            .await
+            .map_err(|e| AppError::new("internal", "后台文件操作失败").with_detail(e))?
     }
 
     pub fn is_running(&self, instance_id: &str) -> bool {
@@ -84,21 +103,57 @@ impl AppState {
 
     pub fn any_running(&self) -> bool {
         !self
-            .running
+            .instance_operations
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_empty()
+            || !self
+                .running
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty()
     }
 
     /// Guard for operations that modify an instance's files.
     pub fn ensure_not_running(&self, instance_id: &str) -> AppResult<()> {
-        if self.is_running(instance_id) {
+        if self
+            .instance_operations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(instance_id)
+            || self.is_running(instance_id)
+        {
             return Err(AppError::new(
                 "game_running",
                 "游戏正在运行，请先退出游戏再进行此操作",
             ));
         }
         Ok(())
+    }
+
+    /// Reserve before the first await; dropping the guard also releases failed launches.
+    pub fn begin_launch(&self, instance_id: &str) -> AppResult<InstanceGuard<'_>> {
+        self.begin_instance_operation(instance_id)
+    }
+
+    /// Hold across background file operations so a launch cannot begin midway.
+    pub fn begin_instance_operation(&self, instance_id: &str) -> AppResult<InstanceGuard<'_>> {
+        let mut occupied = self
+            .instance_operations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if occupied.contains(instance_id) || self.is_running(instance_id) {
+            return Err(AppError::new(
+                "busy",
+                "该实例正在启动、运行或修改文件，请稍后再试",
+            ));
+        }
+        occupied.insert(instance_id.to_string());
+        Ok(InstanceGuard {
+            state: self,
+            instance_id: instance_id.to_string(),
+            active: true,
+        })
     }
 
     pub fn ensure_no_active_job(&self, instance_id: &str) -> AppResult<()> {
@@ -139,5 +194,161 @@ impl AppState {
             use tauri::Emitter;
             let _ = app.emit(event, payload);
         }
+    }
+}
+
+pub struct InstanceGuard<'a> {
+    state: &'a AppState,
+    instance_id: String,
+    active: bool,
+}
+
+impl InstanceGuard<'_> {
+    /// Publish a queued job and release the file-operation reservation under one
+    /// lock. Its runner cannot observe our reservation and fail spuriously.
+    pub fn handoff<T>(&mut self, enqueue: impl FnOnce() -> AppResult<T>) -> AppResult<T> {
+        let mut occupied = self
+            .state
+            .instance_operations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let result = enqueue();
+        if result.is_ok() {
+            occupied.remove(&self.instance_id);
+            self.active = false;
+        }
+        result
+    }
+}
+
+impl Drop for InstanceGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.state
+                .instance_operations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.instance_id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn concurrent_launch_reservations_have_one_winner_and_release() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = AppState::init(Paths::new(temp.path())).unwrap();
+        let barrier = Arc::new(tokio::sync::Barrier::new(8));
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            let state = state.clone();
+            let barrier = barrier.clone();
+            tasks.push(tokio::spawn(async move {
+                let guard = state.begin_launch("instance");
+                barrier.wait().await;
+                guard.is_ok()
+            }));
+        }
+        let mut winners = 0;
+        for task in tasks {
+            winners += usize::from(task.await.unwrap());
+        }
+        assert_eq!(winners, 1);
+        let guard = state.begin_launch("instance").unwrap();
+        assert!(state.any_running());
+        assert!(state.ensure_not_running("instance").is_err());
+        assert!(state.ensure_not_running("other").is_ok());
+        drop(guard);
+        assert!(!state.any_running());
+    }
+
+    #[tokio::test]
+    async fn saving_selection_or_download_options_reuses_http_connections() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let temp = tempfile::tempdir().unwrap();
+        let state = AppState::init(Paths::new(temp.path())).unwrap();
+        let mut settings = state.settings();
+        settings.proxy.mode = "none".into();
+        state.save_settings(settings.clone()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let connections = Arc::new(AtomicUsize::new(0));
+        let counter = connections.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                counter.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut socket = tokio::io::BufReader::new(socket);
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        if socket.read_line(&mut line).await.unwrap_or(0) == 0 {
+                            break;
+                        }
+                        if line == "\r\n"
+                            && socket
+                                .get_mut()
+                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
+                                .await
+                                .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        for step in 0..3 {
+            state
+                .client()
+                .get(&url)
+                .send()
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap();
+            settings.selected_instance = Some(format!("instance-{step}"));
+            if step == 1 {
+                settings.download.concurrency += 1;
+            }
+            state.save_settings(settings.clone()).unwrap();
+        }
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn handoff_keeps_failed_operations_reserved_and_does_not_release_new_owner() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = AppState::init(Paths::new(temp.path())).unwrap();
+        let mut guard = state.begin_instance_operation("instance").unwrap();
+        assert!(
+            guard
+                .handoff(|| Err::<(), _>(AppError::invalid("enqueue failed")))
+                .is_err()
+        );
+        assert!(state.begin_launch("instance").is_err());
+        guard.handoff(|| Ok(())).unwrap();
+        let _next = state.begin_instance_operation("instance").unwrap();
+        drop(guard);
+        assert!(state.begin_launch("instance").is_err());
+    }
+
+    #[tokio::test]
+    async fn failed_launch_releases_reservation() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = AppState::init(Paths::new(temp.path())).unwrap();
+        assert!(
+            crate::launch::launch(state.clone(), "missing", None)
+                .await
+                .is_err()
+        );
+        assert!(state.begin_launch("missing").is_ok());
     }
 }

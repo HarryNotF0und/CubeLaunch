@@ -109,6 +109,14 @@ const MIGRATIONS: &[&str] = &[
         replaced_at INTEGER NOT NULL
     );
     "#,
+    // v3: cheap change detection for content scans, separate from public metadata.
+    r#"
+    CREATE TABLE content_fingerprints (
+        content_id INTEGER PRIMARY KEY REFERENCES content(id) ON DELETE CASCADE,
+        size INTEGER NOT NULL,
+        modified_ns TEXT NOT NULL
+    );
+    "#,
 ];
 
 impl Db {
@@ -204,6 +212,41 @@ mod tests {
     }
 
     #[test]
+    fn migration_from_v2_preserves_content_and_fingerprint_cascades() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v2.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..2] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 2).unwrap();
+            conn.execute_batch("INSERT INTO instances(id,name,dir_name,mc_version,created_at) VALUES('i','I','I','1.21.1',0); INSERT INTO content(instance_id,kind,file_name,source,project_id,installed_at) VALUES('i','mod','a.jar','modrinth','p',0);").unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let (id, source, project): (i64, String, String) = db
+            .conn()
+            .query_row("SELECT id,source,project_id FROM content", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!((source.as_str(), project.as_str()), ("modrinth", "p"));
+        db.conn()
+            .execute("INSERT INTO content_fingerprints VALUES(?1,3,'123')", [id])
+            .unwrap();
+        db.conn()
+            .execute("DELETE FROM instances WHERE id='i'", [])
+            .unwrap();
+        let remaining: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM content_fingerprints", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(remaining, 0);
+    }
+
+    #[test]
     fn migration_from_v1_keeps_data() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("t.db");
@@ -218,7 +261,7 @@ mod tests {
             .unwrap();
         }
         let db = Db::open(&p).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 2);
+        assert_eq!(db.schema_version().unwrap(), MIGRATIONS.len() as i64);
         let n: i64 = db
             .conn()
             .query_row("SELECT COUNT(*) FROM instances", [], |r| r.get(0))

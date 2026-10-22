@@ -17,6 +17,40 @@ use tauri::State;
 
 type S<'a> = State<'a, Arc<AppState>>;
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dependency_refs_exclude_disabled_content() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = AppState::init(crate::paths::Paths::new(temp.path())).unwrap();
+        let inst = instance::create(
+            &state.db,
+            &state.paths,
+            &instance::NewInstance {
+                name: "fixture".into(),
+                mc_version: "1.21.1".into(),
+                loader: "fabric".into(),
+                loader_version: Some("0.16.0".into()),
+                group: None,
+                icon: None,
+            },
+        )
+        .unwrap();
+        let mods = state.paths.game_dir(&inst.dir_name).join("mods");
+        std::fs::write(mods.join("enabled.jar"), b"a").unwrap();
+        std::fs::write(mods.join("disabled.jar.disabled"), b"b").unwrap();
+        for mut record in local::scan(&state.db, &state.paths, &inst, "mod").unwrap() {
+            record.project_id = Some(record.file_name.clone());
+            local::insert(&state.db, &record).unwrap();
+        }
+        let refs = installed_refs(&state, &inst).unwrap();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].project_id, "enabled.jar");
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceStatus {
@@ -96,6 +130,9 @@ fn installed_refs(state: &AppState, inst: &Instance) -> AppResult<Vec<resolver::
     let mut out = Vec::new();
     for k in ["mod", "shader", "resourcepack"] {
         for r in local::scan(&state.db, &state.paths, inst, k)? {
+            if !r.enabled {
+                continue;
+            }
             if let Some(p) = r.project_id {
                 out.push(resolver::InstalledRef {
                     project_id: p,
@@ -209,13 +246,18 @@ pub fn install_content(
 }
 
 #[tauri::command]
-pub fn list_content(
-    state: S,
+pub async fn list_content(
+    state: S<'_>,
     instance_id: String,
     kind: String,
 ) -> AppResult<Vec<local::Installed>> {
-    let inst = instance::get(&state.db, &instance_id)?;
-    local::scan(&state.db, &state.paths, &inst, &kind)
+    state
+        .inner()
+        .blocking(move |st| {
+            let inst = instance::get(&st.db, &instance_id)?;
+            local::scan(&st.db, &st.paths, &inst, &kind)
+        })
+        .await
 }
 
 #[tauri::command]
@@ -502,7 +544,11 @@ pub async fn fix_dependencies(state: S<'_>, instance_id: String) -> AppResult<Op
         .filter_map(|m| m.version_id.clone())
         .collect();
     let versions = mr.versions_by_ids(&ids).await?;
-    let have: HashSet<String> = mods.iter().filter_map(|m| m.project_id.clone()).collect();
+    let have: std::collections::HashMap<String, Option<String>> = mods
+        .iter()
+        .filter(|m| m.enabled)
+        .filter_map(|m| m.project_id.clone().map(|p| (p, m.version_id.clone())))
+        .collect();
     let filter = content::filter_for("mod", &inst, &[])?;
     let installed = installed_refs(&state, &inst)?;
     let mut items: Vec<content::install::JobItem> = Vec::new();
@@ -510,7 +556,11 @@ pub async fn fix_dependencies(state: S<'_>, instance_id: String) -> AppResult<Op
     for v in &versions {
         for d in v.dependencies.iter().filter(|d| d.kind == "required") {
             let Some(p) = &d.project_id else { continue };
-            if have.contains(p) || !seen.insert(p.clone()) {
+            if have
+                .get(p)
+                .is_some_and(|v| d.version_id.is_none() || *v == d.version_id)
+                || !seen.insert(p.clone())
+            {
                 continue;
             }
             let plan = resolver::plan(
@@ -525,6 +575,17 @@ pub async fn fix_dependencies(state: S<'_>, instance_id: String) -> AppResult<Op
                 true,
             )
             .await?;
+            if !plan.conflicts.is_empty() || !plan.unresolved.is_empty() {
+                return Err(AppError::new(
+                    "dependency_conflict",
+                    plan.conflicts
+                        .iter()
+                        .chain(&plan.unresolved)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("；"),
+                ));
+            }
             for it in plan.items {
                 if seen.insert(it.project_id.clone()) || it.project_id == *p {
                     items.push(content::install::JobItem {
@@ -553,45 +614,51 @@ pub async fn fix_dependencies(state: S<'_>, instance_id: String) -> AppResult<Op
 
 /// Import local files (drag & drop) into an instance folder.
 #[tauri::command]
-pub fn import_files(
-    state: S,
+pub async fn import_files(
+    state: S<'_>,
     instance_id: String,
     kind: String,
     paths: Vec<String>,
 ) -> AppResult<usize> {
-    let inst = instance::get(&state.db, &instance_id)?;
-    state.ensure_not_running(&inst.id)?;
-    let dir = local::folder(&state.paths, &inst, &kind)?;
-    std::fs::create_dir_all(&dir)?;
-    let mut n = 0;
-    for p in paths {
-        let src = PathBuf::from(&p);
-        let Some(name) = src.file_name().map(|n| n.to_string_lossy().to_string()) else {
-            continue;
-        };
-        let lower = name.to_lowercase();
-        let ok = match kind.as_str() {
-            "mod" => lower.ends_with(".jar"),
-            _ => lower.ends_with(".zip"),
-        };
-        if !ok {
-            return Err(AppError::invalid(format!(
-                "{name} 不是可识别的{}",
-                if kind == "mod" {
-                    "模组（.jar）"
-                } else {
-                    "资源包/光影包（.zip）"
+    state
+        .inner()
+        .blocking(move |state| {
+            let inst = instance::get(&state.db, &instance_id)?;
+            let _guard = state.begin_instance_operation(&inst.id)?;
+            state.ensure_no_active_job(&inst.id)?;
+            let dir = local::folder(&state.paths, &inst, &kind)?;
+            std::fs::create_dir_all(&dir)?;
+            let mut n = 0;
+            for p in paths {
+                let src = PathBuf::from(&p);
+                let Some(name) = src.file_name().map(|n| n.to_string_lossy().to_string()) else {
+                    continue;
+                };
+                let lower = name.to_lowercase();
+                let ok = match kind.as_str() {
+                    "mod" => lower.ends_with(".jar"),
+                    _ => lower.ends_with(".zip"),
+                };
+                if !ok {
+                    return Err(AppError::invalid(format!(
+                        "{name} 不是可识别的{}",
+                        if kind == "mod" {
+                            "模组（.jar）"
+                        } else {
+                            "资源包/光影包（.zip）"
+                        }
+                    )));
                 }
-            )));
-        }
-        if local::file_exists(&dir, &name) {
-            return Err(AppError::new("conflict", format!("{name} 已存在于实例中")));
-        }
-        std::fs::copy(&src, dir.join(&name))?;
-        n += 1;
-    }
-    local::scan(&state.db, &state.paths, &inst, &kind)?;
-    Ok(n)
+                if local::file_exists(&dir, &name) {
+                    return Err(AppError::new("conflict", format!("{name} 已存在于实例中")));
+                }
+                std::fs::copy(&src, dir.join(&name))?;
+                n += 1;
+            }
+            local::scan(&state.db, &state.paths, &inst, &kind)?;
+            Ok(n)
+        })
+        .await
 }
 
 /// Guess what a dropped file is: `mod` | `resourcepack` | `shader` | `modpack` | `instance`.

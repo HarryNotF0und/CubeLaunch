@@ -129,21 +129,21 @@ impl RateLimiter {
             return;
         }
         let rate = limit_kbps as f64 * 1024.0;
-        let wait = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let now = Instant::now();
-            let elapsed = now.duration_since(st.1).as_secs_f64();
-            // bucket capacity: one second worth of data
-            st.0 = (st.0 + elapsed * rate).min(rate);
-            st.1 = now;
-            st.0 -= bytes as f64;
-            if st.0 < 0.0 {
-                Duration::from_secs_f64(-st.0 / rate)
-            } else {
-                Duration::ZERO
-            }
-        };
-        if !wait.is_zero() {
+        let mut remaining = bytes as f64;
+        while remaining > 0.0 {
+            let wait = {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let now = Instant::now();
+                let elapsed = now.duration_since(st.1).as_secs_f64();
+                st.0 = (st.0 + elapsed * rate).min(rate);
+                st.1 = now;
+                let taken = remaining.min(st.0);
+                st.0 -= taken;
+                remaining -= taken;
+                // Never reserve future tokens: dropping a cancelled/paused acquire
+                // must not leave a large debt that stalls every other download.
+                Duration::from_secs_f64(remaining.min(rate) / rate)
+            };
             tokio::time::sleep(wait).await;
         }
     }
@@ -151,6 +151,7 @@ impl RateLimiter {
 
 pub struct Engine {
     client: RwLock<reqwest::Client>,
+    proxy: RwLock<ProxySettings>,
     settings: RwLock<DownloadSettings>,
     sem: RwLock<Arc<Semaphore>>,
     limiter: RateLimiter,
@@ -168,6 +169,7 @@ impl Engine {
     pub fn new(dl: DownloadSettings, proxy: &ProxySettings) -> AppResult<Self> {
         Ok(Self {
             client: RwLock::new(net::build_client(proxy)?),
+            proxy: RwLock::new(proxy.clone()),
             sem: RwLock::new(Arc::new(Semaphore::new(dl.concurrency.max(1) as usize))),
             settings: RwLock::new(dl),
             limiter: RateLimiter {
@@ -193,8 +195,12 @@ impl Engine {
 
     /// Apply new settings. Running downloads keep their permits; new ones use the new limit.
     pub fn reconfigure(&self, dl: DownloadSettings, proxy: &ProxySettings) -> AppResult<()> {
-        let client = net::build_client(proxy)?;
-        *self.client.write().unwrap_or_else(|e| e.into_inner()) = client;
+        let mut current_proxy = self.proxy.write().unwrap_or_else(|e| e.into_inner());
+        if *current_proxy != *proxy {
+            let client = net::build_client(proxy)?;
+            *self.client.write().unwrap_or_else(|e| e.into_inner()) = client;
+            *current_proxy = proxy.clone();
+        }
         let conc = dl.concurrency.max(1) as usize;
         let changed = self.settings().concurrency as usize != conc;
         *self.settings.write().unwrap_or_else(|e| e.into_inner()) = dl;
@@ -285,7 +291,24 @@ impl Engine {
         ctl: &Control,
     ) -> AppResult<()> {
         let lock = self.lock_for(&f.dest);
-        let _guard = lock.lock().await;
+        let _guard = tokio::select! {
+            guard = lock.lock() => guard,
+            _ = ctl.cancel.cancelled() => return Err(AppError::cancelled()),
+        };
+        let result = self.download_locked(f, progress, ctl).await;
+        if result.as_ref().is_err_and(|e| e.is_cancelled()) {
+            let _ = tokio::fs::remove_file(part_path(&f.dest)).await;
+        }
+        result
+    }
+
+    async fn download_locked(
+        &self,
+        f: &FileSpec,
+        progress: &Arc<Progress>,
+        ctl: &Control,
+    ) -> AppResult<()> {
+        ctl.wait_unpaused().await?;
 
         if existing_ok(f).await? {
             if f.size.is_none() {
@@ -450,6 +473,7 @@ impl Engine {
         let mut stream = resp.bytes_stream();
         let limit = self.settings().speed_limit_kbps;
         let mut paused_rx = ctl.paused.clone();
+        let mut control_open = true;
         loop {
             let next = tokio::select! {
                 n = stream.next() => n,
@@ -457,7 +481,11 @@ impl Engine {
                     drop(file);
                     return Err(Attempt::Fatal(AppError::cancelled()));
                 }
-                _ = paused_rx.changed() => {
+                changed = paused_rx.changed(), if control_open => {
+                    if changed.is_err() {
+                        control_open = false;
+                        continue;
+                    }
                     if *paused_rx.borrow() {
                         let _ = file.flush().await;
                         return Err(Attempt::Paused);
@@ -468,7 +496,25 @@ impl Engine {
             match next {
                 None => break,
                 Some(Ok(chunk)) => {
-                    self.limiter.acquire(chunk.len(), limit).await;
+                    let throttle = self.limiter.acquire(chunk.len(), limit);
+                    tokio::pin!(throttle);
+                    loop {
+                        tokio::select! {
+                            _ = &mut throttle => break,
+                            _ = ctl.cancel.cancelled() => {
+                                drop(file);
+                                return Err(Attempt::Fatal(AppError::cancelled()));
+                            },
+                            changed = paused_rx.changed(), if control_open => {
+                                if changed.is_err() {
+                                    control_open = false;
+                                } else if *paused_rx.borrow() {
+                                    let _ = file.flush().await;
+                                    return Err(Attempt::Paused);
+                                }
+                            }
+                        }
+                    }
                     file.write_all(&chunk)
                         .await
                         .map_err(|e| Attempt::Fatal(e.into()))?;
@@ -884,6 +930,170 @@ pub mod tests {
         h.await.unwrap().unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b);
         assert_eq!(p.done_bytes.load(Ordering::Relaxed), b.len() as u64);
+    }
+
+    #[tokio::test]
+    async fn cancelling_low_rate_download_is_prompt_and_cleans_part() {
+        let (url, _) = serve(vec![42; 65536], Mode::Normal).await;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("slow.bin");
+        let e = Arc::new(
+            Engine::new(
+                DownloadSettings {
+                    speed_limit_kbps: 1,
+                    ..Default::default()
+                },
+                &ProxySettings {
+                    mode: "none".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        );
+        let (ctl, _pause) = Control::standalone();
+        let cancel = ctl.cancel.clone();
+        let task_dest = dest.clone();
+        let mut task = tokio::spawn(async move {
+            e.download_one(
+                &FileSpec::new(url, task_dest),
+                &Arc::new(Progress::default()),
+                &ctl,
+            )
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !part_path(&dest).exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        cancel.cancel();
+        let result = tokio::time::timeout(Duration::from_secs(1), &mut task).await;
+        if result.is_err() {
+            task.abort();
+        }
+        assert!(result.unwrap().unwrap().unwrap_err().is_cancelled());
+        assert!(!part_path(&dest).exists());
+    }
+
+    #[tokio::test]
+    async fn pausing_low_rate_download_releases_request_and_resumes() {
+        let body = vec![42; 65536];
+        let (url, hits) = serve(body.clone(), Mode::Normal).await;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("slow.bin");
+        let proxy = ProxySettings {
+            mode: "none".into(),
+            ..Default::default()
+        };
+        let e = Arc::new(
+            Engine::new(
+                DownloadSettings {
+                    speed_limit_kbps: 1,
+                    ..Default::default()
+                },
+                &proxy,
+            )
+            .unwrap(),
+        );
+        let (ctl, pause) = Control::standalone();
+        let task_engine = e.clone();
+        let task_dest = dest.clone();
+        let task = tokio::spawn(async move {
+            task_engine
+                .download_one(
+                    &FileSpec::new(url, task_dest),
+                    &Arc::new(Progress::default()),
+                    &ctl,
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !part_path(&dest).exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        pause.send(true).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!task.is_finished());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        e.reconfigure(DownloadSettings::default(), &proxy).unwrap();
+        pause.send(false).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(std::fs::read(dest).unwrap(), body);
+    }
+
+    #[tokio::test]
+    async fn cancelling_while_paused_removes_existing_partial_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("paused.bin");
+        std::fs::write(part_path(&dest), b"partial").unwrap();
+        let (ctl, pause) = Control::standalone();
+        pause.send_replace(true);
+        let cancel = ctl.cancel.clone();
+        let task_dest = dest.clone();
+        let task = tokio::spawn(async move {
+            engine()
+                .download_one(
+                    &FileSpec::new("http://127.0.0.1:1/unused", task_dest),
+                    &Arc::new(Progress::default()),
+                    &ctl,
+                )
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        cancel.cancel();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap_err()
+                .is_cancelled()
+        );
+        assert!(!part_path(&dest).exists());
+    }
+
+    #[tokio::test]
+    async fn cancelled_rate_reservation_leaves_no_future_debt() {
+        let limiter = RateLimiter {
+            state: Mutex::new((0.0, Instant::now())),
+        };
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), limiter.acquire(65536, 1))
+                .await
+                .is_err()
+        );
+        tokio::time::timeout(Duration::from_secs(1), limiter.acquire(1, 1))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn dropped_pause_sender_does_not_spin_or_block_download() {
+        let (url, _) = serve(vec![1, 2, 3], Mode::Normal).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (ctl, tx) = Control::standalone();
+        drop(tx);
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            engine().download_one(
+                &FileSpec::new(url, dir.path().join("file")),
+                &Arc::new(Progress::default()),
+                &ctl,
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
     }
 
     #[tokio::test]

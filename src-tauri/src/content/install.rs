@@ -218,6 +218,9 @@ async fn verify_declared_constraints(
     staging: &std::path::Path,
 ) -> AppResult<()> {
     use super::modmeta::{self, ModMeta};
+    if !planned.iter().any(|p| p.0.kind == "mod") {
+        return Ok(());
+    }
     let mods_dir = local::folder(&state.paths, inst, "mod")?;
     let replaced: Vec<String> = planned.iter().map(|p| p.0.project_id.clone()).collect();
     let mut existing: Vec<ModMeta> = Vec::new();
@@ -254,7 +257,6 @@ async fn verify_declared_constraints(
             .collect();
         modmeta::check(all, &b)
             .into_iter()
-            .filter(|v| v.kind != "missing")
             .filter_map(|v| {
                 // the planned item to change: the dependency if staged, else the mod declaring it
                 let target = staged_ids.get(&v.dep_id).copied().or_else(|| {
@@ -286,6 +288,9 @@ async fn verify_declared_constraints(
         if issues.is_empty() {
             return Ok(());
         }
+        if issues.iter().any(|(v, _)| v.kind == "missing") {
+            break; // Never accept a swap that introduces an unplanned required dependency.
+        }
         // pick one planned item to swap: prefer a dependency (not the requested root)
         let Some((viol, Some(idx))) = issues
             .iter()
@@ -299,6 +304,15 @@ async fn verify_declared_constraints(
             break;
         };
         let item = planned[idx].0.clone();
+        if planned.iter().any(|p| {
+            p.0.source == item.source
+                && p.1.dependencies.iter().any(|d| {
+                    d.kind == "required"
+                        && d.version_id.as_deref() == Some(item.version_id.as_str())
+                })
+        }) {
+            break; // A declared exact platform dependency must never be silently downgraded.
+        }
         if item.source != "modrinth" || !tried.insert(item.project_id.clone()) {
             break;
         }
@@ -501,6 +515,210 @@ pub async fn shader_runtime(state: &AppState, inst: &Instance) -> AppResult<Shad
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn write_mod(path: &std::path::Path, id: &str, depends: serde_json::Value) {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        zip.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(
+            serde_json::to_string(
+                &serde_json::json!({"schemaVersion":1,"id":id,"version":"1.0.0","depends":depends}),
+            )
+            .unwrap()
+            .as_bytes(),
+        )
+        .unwrap();
+        zip.finish().unwrap();
+    }
+
+    async fn install_case(
+        loader: &str,
+        kind: &str,
+        missing_dependency: bool,
+        exact_pin: bool,
+    ) -> (
+        tempfile::TempDir,
+        Arc<AppState>,
+        Instance,
+        crate::jobs::JobSnapshot,
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        let state = AppState::init(crate::paths::Paths::new(temp.path())).unwrap();
+        let inst = instance::create(
+            &state.db,
+            &state.paths,
+            &instance::NewInstance {
+                name: "fixture".into(),
+                mc_version: "1.21.1".into(),
+                loader: loader.into(),
+                loader_version: (loader != "vanilla").then(|| "0.16.0".into()),
+                group: None,
+                icon: None,
+            },
+        )
+        .unwrap();
+        let staging = temp.path().join("staging");
+        std::fs::create_dir(&staging).unwrap();
+        let name = if kind == "mod" { "a.jar" } else { "a.zip" };
+        let path = staging.join(name);
+        if kind == "mod" {
+            write_mod(
+                &path,
+                "a",
+                if missing_dependency {
+                    serde_json::json!({"b":"*"})
+                } else if exact_pin {
+                    serde_json::json!({"b":">=2.0.0"})
+                } else {
+                    serde_json::json!({})
+                },
+            );
+        } else {
+            std::fs::write(&path, b"resource pack fixture").unwrap();
+        }
+        if missing_dependency {
+            write_mod(
+                &state
+                    .paths
+                    .game_dir(&inst.dir_name)
+                    .join("mods/b.jar.disabled"),
+                "b",
+                serde_json::json!({}),
+            );
+        }
+        let item = JobItem {
+            source: "modrinth".into(),
+            project_id: "a".into(),
+            version_id: "v1".into(),
+            kind: kind.into(),
+            title: "A".into(),
+            dependency_of: None,
+            client_side: None,
+        };
+        let mut version = ContentVersion {
+            source: "modrinth".into(),
+            id: "v1".into(),
+            project_id: "a".into(),
+            name: "v1".into(),
+            version_number: "1".into(),
+            game_versions: vec!["1.21.1".into()],
+            loaders: vec![],
+            version_type: "release".into(),
+            date_published: String::new(),
+            downloads: 0,
+            files: vec![ContentFile {
+                url: Some("http://127.0.0.1:1/unused".into()),
+                file_name: name.into(),
+                size: std::fs::metadata(&path).unwrap().len(),
+                primary: true,
+                sha1: None,
+                sha512: None,
+            }],
+            dependencies: vec![],
+            changelog: None,
+        };
+        let mut items = vec![item];
+        let mut versions = Vec::new();
+        if exact_pin {
+            version.dependencies.push(Dependency {
+                project_id: Some("b".into()),
+                version_id: Some("b1".into()),
+                kind: "required".into(),
+                file_name: None,
+            });
+            let dep_path = staging.join("b.jar");
+            write_mod(&dep_path, "b", serde_json::json!({}));
+            let mut dep = version.clone();
+            dep.id = "b1".into();
+            dep.project_id = "b".into();
+            dep.dependencies.clear();
+            dep.files[0].file_name = "b.jar".into();
+            dep.files[0].size = std::fs::metadata(dep_path).unwrap().len();
+            items.push(JobItem {
+                project_id: "b".into(),
+                version_id: "b1".into(),
+                dependency_of: Some("A".into()),
+                ..items[0].clone()
+            });
+            versions.push(dep);
+        }
+        versions.push(version);
+        let weak = Arc::downgrade(&state);
+        let target = inst.clone();
+        state.jobs.set_factory(Arc::new(move |_, _| {
+            let st = weak.upgrade().unwrap();
+            let inst = target.clone();
+            let staging = staging.clone();
+            let items = items.clone();
+            let versions = versions.clone();
+            let runner: crate::jobs::Runner = Box::new(move |ctx| {
+                Box::pin(async move {
+                    install_versions(&ctx, &st, &inst, &items, &versions, &staging).await
+                })
+            });
+            Ok(runner)
+        }));
+        let id = state
+            .jobs
+            .submit("fixture", "fixture", Some(&inst.id), serde_json::json!({}))
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while state.jobs.get(&id).unwrap().state().is_active() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let snapshot = state
+            .jobs
+            .snapshots()
+            .into_iter()
+            .find(|j| j.id == id)
+            .unwrap();
+        (temp, state, inst, snapshot)
+    }
+
+    #[tokio::test]
+    async fn vanilla_resourcepack_and_shader_install_without_mod_loader() {
+        for kind in ["resourcepack", "shader"] {
+            let (_temp, state, inst, result) = install_case("vanilla", kind, false, false).await;
+            assert_eq!(
+                result.state,
+                crate::jobs::JobState::Done,
+                "{:?}",
+                result.error
+            );
+            assert!(
+                local::folder(&state.paths, &inst, kind)
+                    .unwrap()
+                    .join("a.zip")
+                    .exists()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn disabled_required_mod_is_rejected_before_installing() {
+        let (_temp, state, inst, result) = install_case("fabric", "mod", true, false).await;
+        assert_eq!(result.error.unwrap().code, "constraint_conflict");
+        let mods = state.paths.game_dir(&inst.dir_name).join("mods");
+        assert!(!mods.join("a.jar").exists());
+        assert!(mods.join("b.jar.disabled").exists());
+    }
+
+    #[tokio::test]
+    async fn exact_dependency_pin_is_not_silently_replaced_during_constraint_fix() {
+        let (_temp, state, inst, result) = install_case("fabric", "mod", false, true).await;
+        assert_eq!(result.error.unwrap().code, "constraint_conflict");
+        assert!(
+            !state
+                .paths
+                .game_dir(&inst.dir_name)
+                .join("mods/a.jar")
+                .exists()
+        );
+    }
 
     #[test]
     fn file_name_safety() {

@@ -193,8 +193,8 @@ impl Modrinth {
             Some(&serde_json::json!({"hashes": sha1s, "algorithm": "sha1"})),
         )
         .await?
-            .error_for_status()
-            .map_err(|e| AppError::new("network", "Modrinth 文件识别失败").with_detail(e))?;
+        .error_for_status()
+        .map_err(|e| AppError::new("network", "Modrinth 文件识别失败").with_detail(e))?;
         let v: std::collections::HashMap<String, Value> = r.json().await?;
         Ok(v.into_iter()
             .map(|(h, ver)| (h, parse_version(&ver)))
@@ -223,8 +223,8 @@ impl Modrinth {
             Some(&body),
         )
         .await?
-            .error_for_status()
-            .map_err(|e| AppError::new("network", "Modrinth 更新检查失败").with_detail(e))?;
+        .error_for_status()
+        .map_err(|e| AppError::new("network", "Modrinth 更新检查失败").with_detail(e))?;
         let v: std::collections::HashMap<String, Value> = r.json().await?;
         Ok(v.into_iter()
             .map(|(h, ver)| (h, parse_version(&ver)))

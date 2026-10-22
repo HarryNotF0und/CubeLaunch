@@ -8,6 +8,7 @@ use crate::instance::Instance;
 use crate::paths::Paths;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -90,6 +91,10 @@ pub fn get(db: &Db, id: i64) -> AppResult<Installed> {
 
 pub fn insert(db: &Db, r: &Installed) -> AppResult<i64> {
     let conn = db.conn();
+    insert_on(&conn, r)
+}
+
+fn insert_on(conn: &rusqlite::Connection, r: &Installed) -> AppResult<i64> {
     conn.execute(
         "INSERT INTO content(instance_id,kind,file_name,enabled,source,project_id,version_id,version_number,title,sha1,sha512,size,client_side,dependency_of,installed_at)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
@@ -145,76 +150,136 @@ fn is_content_file(kind: &str, name: &str, is_dir: bool) -> bool {
 pub fn scan(db: &Db, paths: &Paths, inst: &Instance, kind: &str) -> AppResult<Vec<Installed>> {
     let dir = folder(paths, inst, kind)?;
     std::fs::create_dir_all(&dir)?;
-    let mut on_disk: Vec<(String, bool, bool, PathBuf)> = Vec::new(); // (name, enabled, is_dir, path)
-    for e in std::fs::read_dir(&dir)?.filter_map(|e| e.ok()) {
+    let mut recs: HashMap<String, Installed> = records(db, &inst.id, Some(kind))?
+        .into_iter()
+        .map(|r| (r.file_name.clone(), r))
+        .collect();
+    let fingerprints: HashMap<i64, (i64, String)> = {
+        let conn = db.conn();
+        let mut stmt = conn.prepare("SELECT f.content_id,f.size,f.modified_ns FROM content_fingerprints f JOIN content c ON c.id=f.content_id WHERE c.instance_id=?1 AND c.kind=?2")?;
+        stmt.query_map(params![inst.id, kind], |r| {
+            Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
+        })?
+        .collect::<Result<_, _>>()?
+    };
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let mut changes = Vec::new();
+    for e in std::fs::read_dir(&dir)? {
+        let e = e?;
         let name = e.file_name().to_string_lossy().to_string();
-        let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        let is_dir = e.file_type()?.is_dir();
         if !is_content_file(kind, &name, is_dir) {
             continue;
         }
         let enabled = !name.ends_with(".disabled");
         let base = name.strip_suffix(".disabled").unwrap_or(&name).to_string();
-        on_disk.push((base, enabled, is_dir, e.path()));
-    }
-    let mut recs = records(db, &inst.id, Some(kind))?;
-    // remove records whose file vanished
-    for r in &recs {
-        if !on_disk.iter().any(|(n, ..)| n == &r.file_name) {
-            db.conn()
-                .execute("DELETE FROM content WHERE id=?1", [r.id])?;
+        if !seen.insert(base.clone()) {
+            return Err(AppError::new(
+                "conflict",
+                format!("{base} 同时存在启用和禁用文件，请先处理重复文件"),
+            ));
         }
+        let old = recs.remove(&base);
+        let mut rec = old.clone().unwrap_or_else(|| Installed {
+            id: 0,
+            instance_id: inst.id.clone(),
+            kind: kind.into(),
+            file_name: base,
+            enabled,
+            source: "local".into(),
+            project_id: None,
+            version_id: None,
+            version_number: None,
+            title: None,
+            sha1: None,
+            sha512: None,
+            size: None,
+            client_side: None,
+            dependency_of: None,
+            installed_at: now(),
+            is_dir,
+        });
+        let fingerprint = if is_dir {
+            None
+        } else {
+            fingerprint(&e.metadata()?)
+        };
+        let rehash =
+            !is_dir && (fingerprint.is_none() || fingerprints.get(&rec.id) != fingerprint.as_ref());
+        if rehash {
+            let sha1 = crate::download::sha1_file(&e.path())?;
+            if fingerprint != self::fingerprint(&e.metadata()?) {
+                return Err(AppError::new(
+                    "file_changed",
+                    "扫描期间文件发生变化，请重试",
+                ));
+            }
+            if rec
+                .sha1
+                .as_ref()
+                .is_none_or(|h| !h.eq_ignore_ascii_case(&sha1))
+            {
+                rec.source = "local".into();
+                rec.project_id = None;
+                rec.version_id = None;
+                rec.version_number = None;
+                rec.title = None;
+                rec.sha512 = None;
+                rec.client_side = None;
+                rec.dependency_of = None;
+            }
+            rec.sha1 = Some(sha1);
+            rec.size = Some(e.metadata()?.len() as i64);
+        }
+        rec.enabled = enabled;
+        rec.is_dir = is_dir;
+        if old.as_ref() != Some(&rec) || rehash {
+            changes.push((out.len(), fingerprint));
+        }
+        out.push(rec);
     }
-    recs.retain(|r| on_disk.iter().any(|(n, ..)| n == &r.file_name));
-    for (name, enabled, is_dir, path) in &on_disk {
-        match recs.iter_mut().find(|r| &r.file_name == name) {
-            Some(r) => {
-                if r.enabled != *enabled {
-                    db.conn().execute(
-                        "UPDATE content SET enabled=?2 WHERE id=?1",
-                        params![r.id, *enabled as i64],
-                    )?;
-                    r.enabled = *enabled;
+    // Hash files outside the DB lock; commit all synchronisation writes together.
+    if !recs.is_empty() || !changes.is_empty() {
+        let mut conn = db.conn();
+        let tx = conn.transaction()?;
+        for r in recs.values() {
+            tx.execute("DELETE FROM content WHERE id=?1", [r.id])?;
+        }
+        for (idx, fingerprint) in changes {
+            let r = &mut out[idx];
+            r.id = insert_on(&tx, r)?;
+            match fingerprint {
+                Some((size, modified)) => {
+                    tx.execute("INSERT INTO content_fingerprints(content_id,size,modified_ns) VALUES(?1,?2,?3) ON CONFLICT(content_id) DO UPDATE SET size=excluded.size,modified_ns=excluded.modified_ns", params![r.id, size, modified])?;
                 }
-                r.is_dir = *is_dir;
-            }
-            None => {
-                let (sha1, size) = if *is_dir {
-                    (None, None)
-                } else {
-                    let size = std::fs::metadata(path).map(|m| m.len() as i64).ok();
-                    (crate::download::sha1_file(path).ok(), size)
-                };
-                let mut rec = Installed {
-                    id: 0,
-                    instance_id: inst.id.clone(),
-                    kind: kind.into(),
-                    file_name: name.clone(),
-                    enabled: *enabled,
-                    source: "local".into(),
-                    project_id: None,
-                    version_id: None,
-                    version_number: None,
-                    title: None,
-                    sha1,
-                    sha512: None,
-                    size,
-                    client_side: None,
-                    dependency_of: None,
-                    installed_at: now(),
-                    is_dir: *is_dir,
-                };
-                rec.id = insert(db, &rec)?;
-                recs.push(rec);
+                None => {
+                    tx.execute(
+                        "DELETE FROM content_fingerprints WHERE content_id=?1",
+                        [r.id],
+                    )?;
+                }
             }
         }
+        tx.commit()?;
     }
-    recs.sort_by_key(|r| {
+    out.sort_by_cached_key(|r| {
         r.title
             .clone()
             .unwrap_or_else(|| r.file_name.clone())
             .to_lowercase()
     });
-    Ok(recs)
+    Ok(out)
+}
+
+fn fingerprint(meta: &std::fs::Metadata) -> Option<(i64, String)> {
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some((meta.len() as i64, modified.to_string()))
 }
 
 pub fn current_path(paths: &Paths, inst: &Instance, r: &Installed) -> AppResult<PathBuf> {
@@ -287,8 +352,32 @@ pub fn archive_for_rollback(
     }
     let dir = paths.backups_dir(&inst.dir_name).join("content");
     std::fs::create_dir_all(&dir)?;
-    let dest = dir.join(format!("{}-{}", now(), r.file_name));
-    std::fs::rename(&src, &dest)?;
+    let dest = dir.join(format!(
+        "{}-{}-{}",
+        now(),
+        uuid::Uuid::new_v4().simple(),
+        r.file_name
+    ));
+    // A hard link avoids copying large jars and fails rather than clobbering an
+    // existing backup. Filesystems without hard links use an exclusive copy.
+    if let Err(e) = std::fs::hard_link(&src, &dest) {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(e.into());
+        }
+        let mut output = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)?;
+        let copied = (|| -> std::io::Result<()> {
+            std::io::copy(&mut std::fs::File::open(&src)?, &mut output)?;
+            output.sync_all()
+        })();
+        drop(output);
+        if let Err(e) = copied {
+            let _ = std::fs::remove_file(&dest);
+            return Err(e.into());
+        }
+    }
     if let Some(pid) = &r.project_id {
         db.conn().execute(
             "INSERT INTO content_history(instance_id,kind,project_id,file_name,backup_path,version_id,version_number,source,sha1,sha512,replaced_at)
@@ -298,6 +387,7 @@ pub fn archive_for_rollback(
     }
     db.conn()
         .execute("DELETE FROM content WHERE id=?1", [r.id])?;
+    std::fs::remove_file(&src)?;
     Ok(())
 }
 
@@ -433,6 +523,95 @@ mod tests {
         // a file deleted outside the launcher disappears from the list
         std::fs::remove_file(mods.join("b.jar.disabled")).unwrap();
         assert!(scan(&db, &paths, &inst, "mod").unwrap().is_empty());
+    }
+
+    #[test]
+    fn changed_file_invalidates_identity_and_unchanged_scan_does_not_write() {
+        let (_d, db, paths, inst) = setup();
+        let path = paths.game_dir(&inst.dir_name).join("mods/a.jar");
+        std::fs::write(&path, b"old").unwrap();
+        let mut r = scan(&db, &paths, &inst, "mod").unwrap().remove(0);
+        r.source = "modrinth".into();
+        r.project_id = Some("project".into());
+        r.version_id = Some("old".into());
+        r.sha512 = Some("old-sha512".into());
+        insert(&db, &r).unwrap();
+        let writes = db.conn().total_changes();
+        assert_eq!(
+            scan(&db, &paths, &inst, "mod").unwrap()[0].source,
+            "modrinth"
+        );
+        assert_eq!(db.conn().total_changes(), writes);
+
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, b"new").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(modified + std::time::Duration::from_secs(2)),
+            )
+            .unwrap();
+        let changed = scan(&db, &paths, &inst, "mod").unwrap().remove(0);
+        assert_eq!(changed.id, r.id);
+        assert_eq!(changed.source, "local");
+        assert!(
+            changed.project_id.is_none()
+                && changed.version_id.is_none()
+                && changed.sha512.is_none()
+        );
+        assert_eq!(
+            changed.sha1.unwrap(),
+            crate::download::sha1_file(&path).unwrap()
+        );
+    }
+
+    #[test]
+    fn initial_fingerprint_preserves_verified_identity() {
+        let (_d, db, paths, inst) = setup();
+        let path = paths.game_dir(&inst.dir_name).join("mods/a.jar");
+        std::fs::write(&path, b"original").unwrap();
+        let mut r = scan(&db, &paths, &inst, "mod").unwrap().remove(0);
+        r.source = "modrinth".into();
+        r.project_id = Some("project".into());
+        insert(&db, &r).unwrap();
+        db.conn()
+            .execute("DELETE FROM content_fingerprints", [])
+            .unwrap();
+        assert_eq!(
+            scan(&db, &paths, &inst, "mod").unwrap()[0].project_id,
+            r.project_id
+        );
+    }
+
+    #[test]
+    fn same_name_history_remains_distinct_and_rolls_back_both_versions() {
+        let (_d, db, paths, inst) = setup();
+        let path = paths.game_dir(&inst.dir_name).join("mods/a.jar");
+        for body in [b"one", b"two"] {
+            std::fs::write(&path, body).unwrap();
+            let mut r = scan(&db, &paths, &inst, "mod").unwrap().remove(0);
+            r.project_id = Some("project".into());
+            insert(&db, &r).unwrap();
+            archive_for_rollback(&db, &paths, &inst, &r).unwrap();
+        }
+        let h = history(&db, &inst.id, "project").unwrap();
+        assert_eq!(h.len(), 2);
+        let distinct: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(DISTINCT backup_path) FROM content_history",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(distinct, 2);
+        rollback(&db, &paths, &inst, h[1].id).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"one");
+        rollback(&db, &paths, &inst, h[0].id).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
     }
 
     #[test]

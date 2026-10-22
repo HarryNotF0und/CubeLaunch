@@ -403,10 +403,20 @@ async fn main() {
         }
         Some("loaders") => {
             let t = Instant::now();
-            let v = cubelaunch_lib::meta::loaders::versions_for(&st.client(), &st.paths.meta_cache_dir(), &a(1), &a(2))
-                .await
-                .unwrap_or_else(|e| die(e));
-            println!("{} versions in {:.1}s, first: {:?}", v.len(), t.elapsed().as_secs_f64(), v.first().map(|x| &x.version));
+            let v = cubelaunch_lib::meta::loaders::versions_for(
+                &st.client(),
+                &st.paths.meta_cache_dir(),
+                &a(1),
+                &a(2),
+            )
+            .await
+            .unwrap_or_else(|e| die(e));
+            println!(
+                "{} versions in {:.1}s, first: {:?}",
+                v.len(),
+                t.elapsed().as_secs_f64(),
+                v.first().map(|x| &x.version)
+            );
         }
         Some("java-dl") => {
             let comp = cubelaunch_lib::install::component_for_major(a(1).parse().unwrap_or(21));

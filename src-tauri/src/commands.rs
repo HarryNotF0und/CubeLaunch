@@ -208,25 +208,39 @@ pub fn instance_icon_data(state: S, id: String) -> AppResult<Option<String>> {
 }
 
 #[tauri::command]
-pub fn copy_instance(state: S, id: String, options: CopyOptions) -> AppResult<Instance> {
-    state.ensure_no_active_job(&id)?;
-    let i = instance::copy(&state.db, &state.paths, &id, &options)?;
-    state.emit("instances://changed", &i.id);
-    Ok(i)
+pub async fn copy_instance(state: S<'_>, id: String, options: CopyOptions) -> AppResult<Instance> {
+    state
+        .inner()
+        .blocking(move |state| {
+            let _guard = state.begin_instance_operation(&id)?;
+            state.ensure_no_active_job(&id)?;
+            let i = instance::copy(&state.db, &state.paths, &id, &options)?;
+            state.emit("instances://changed", &i.id);
+            Ok(i)
+        })
+        .await
 }
 
 #[tauri::command]
-pub fn delete_preview(state: S, id: String) -> AppResult<DeletePreview> {
-    instance::delete_preview(&state.db, &state.paths, &id)
+pub async fn delete_preview(state: S<'_>, id: String) -> AppResult<DeletePreview> {
+    state
+        .inner()
+        .blocking(move |state| instance::delete_preview(&state.db, &state.paths, &id))
+        .await
 }
 
 #[tauri::command]
-pub fn delete_instance(state: S, id: String) -> AppResult<()> {
-    state.ensure_not_running(&id)?;
-    state.ensure_no_active_job(&id)?;
-    instance::delete(&state.db, &state.paths, &id)?;
-    state.emit("instances://changed", &id);
-    Ok(())
+pub async fn delete_instance(state: S<'_>, id: String) -> AppResult<()> {
+    state
+        .inner()
+        .blocking(move |state| {
+            let _guard = state.begin_instance_operation(&id)?;
+            state.ensure_no_active_job(&id)?;
+            instance::delete(&state.db, &state.paths, &id)?;
+            state.emit("instances://changed", &id);
+            Ok(())
+        })
+        .await
 }
 
 #[tauri::command]
@@ -253,35 +267,46 @@ pub fn repair_instance(state: S, id: String) -> AppResult<String> {
 /// Change (or remove) the main loader. Configs are backed up first; the change is
 /// rolled back in the database if the reinstall job cannot be submitted.
 #[tauri::command]
-pub fn change_loader(
-    state: S,
+pub async fn change_loader(
+    state: S<'_>,
     id: String,
     loader: String,
     loader_version: Option<String>,
 ) -> AppResult<String> {
-    let inst = instance::get(&state.db, &id)?;
-    state.ensure_not_running(&id)?;
-    state.ensure_no_active_job(&id)?;
-    instance::validate_loader(&loader)?;
-    if loader != "vanilla" && loader_version.as_deref().unwrap_or("").is_empty() {
-        return Err(AppError::invalid("请选择加载器版本"));
-    }
-    let game = state.paths.game_dir(&inst.dir_name);
-    let backup = state.paths.backups_dir(&inst.dir_name).join(format!(
-        "loader-change__{}.zip",
-        chrono::Local::now().format("%Y%m%d-%H%M%S")
-    ));
-    crate::archive::zip_dir(&game, &backup, &|rel| {
-        rel.starts_with("config") || rel.starts_with("mods") || rel == "options.txt"
-    })?;
-    instance::set_loader(&state.db, &id, &loader, loader_version.as_deref())?;
-    match submit_install(&state, &instance::get(&state.db, &id)?, false) {
-        Ok(j) => Ok(j),
-        Err(e) => {
-            instance::set_loader(&state.db, &id, &inst.loader, inst.loader_version.as_deref())?;
-            Err(e)
-        }
-    }
+    state
+        .inner()
+        .blocking(move |state| {
+            let inst = instance::get(&state.db, &id)?;
+            let mut guard = state.begin_instance_operation(&id)?;
+            state.ensure_no_active_job(&id)?;
+            instance::validate_loader(&loader)?;
+            if loader != "vanilla" && loader_version.as_deref().unwrap_or("").is_empty() {
+                return Err(AppError::invalid("请选择加载器版本"));
+            }
+            let game = state.paths.game_dir(&inst.dir_name);
+            let backup = state.paths.backups_dir(&inst.dir_name).join(format!(
+                "loader-change__{}-{}.zip",
+                chrono::Local::now().format("%Y%m%d-%H%M%S"),
+                uuid::Uuid::new_v4().simple()
+            ));
+            crate::archive::zip_dir(&game, &backup, &|rel| {
+                rel.starts_with("config") || rel.starts_with("mods") || rel == "options.txt"
+            })?;
+            instance::set_loader(&state.db, &id, &loader, loader_version.as_deref())?;
+            match guard.handoff(|| submit_install(&state, &instance::get(&state.db, &id)?, false)) {
+                Ok(j) => Ok(j),
+                Err(e) => {
+                    instance::set_loader(
+                        &state.db,
+                        &id,
+                        &inst.loader,
+                        inst.loader_version.as_deref(),
+                    )?;
+                    Err(e)
+                }
+            }
+        })
+        .await
 }
 
 // ------------------------------------------------------------------ jobs

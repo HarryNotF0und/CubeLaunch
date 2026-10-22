@@ -192,7 +192,11 @@ pub fn neoforge_mc_version(v: &str) -> Option<String> {
 
 /// Versions from the NeoForged Maven `maven-metadata.xml` (oldest first). The
 /// standard Maven file is used because mirrors serve it as well.
-async fn neoforge_maven_versions(client: &reqwest::Client, cache: &Path, artifact: &str) -> AppResult<Vec<String>> {
+async fn neoforge_maven_versions(
+    client: &reqwest::Client,
+    cache: &Path,
+    artifact: &str,
+) -> AppResult<Vec<String>> {
     let xml = cached_text(
         client,
         cache,

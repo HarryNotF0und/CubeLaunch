@@ -308,6 +308,7 @@ pub async fn launch(
     instance_id: &str,
     account_id: Option<&str>,
 ) -> AppResult<RunningGame> {
+    let _launch_guard = state.begin_launch(instance_id)?;
     let (report, prepared) = preflight(&state, instance_id, account_id).await?;
     let Some(p) = prepared else {
         let (code, msg) = report
@@ -331,10 +332,16 @@ pub async fn launch(
     for sub in instance::GAME_SUBDIRS {
         std::fs::create_dir_all(game_dir.join(sub))?;
     }
-    if p.eff.backup_before_launch
-        && let Err(e) = crate::backups::backup_all_worlds(paths, &p.inst, g.max_backups)
-    {
-        tracing::warn!("pre-launch backup failed: {e}");
+    if p.eff.backup_before_launch {
+        let backup_paths = paths.clone();
+        let inst = p.inst.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            crate::backups::backup_all_worlds(&backup_paths, &inst, g.max_backups)
+        })
+        .await;
+        if !matches!(result, Ok(Ok(_))) {
+            tracing::warn!("pre-launch backup failed: {result:?}");
+        }
     }
     let spec = args::LaunchSpec {
         version: p.version.clone(),
@@ -353,7 +360,11 @@ pub async fn launch(
         env: Env::current(),
     };
     let cmd = args::build(&spec)?;
-    extract_natives(&cmd.natives, &cmd.natives_dir)?;
+    let natives = cmd.natives.clone();
+    let natives_dir = cmd.natives_dir.clone();
+    tokio::task::spawn_blocking(move || extract_natives(&natives, &natives_dir))
+        .await
+        .map_err(|e| AppError::new("internal", "解压 natives 失败").with_detail(e))??;
     tracing::info!("launching {} with java {}", p.inst.name, p.java.path);
     tracing::debug!("args: {}", crate::redact::redact(&cmd.args.join(" ")));
 

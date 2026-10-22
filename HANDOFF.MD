@@ -1,6 +1,6 @@
 # CubeLaunch 交接文档（HANDOFF.MD）
 
-> 最后更新：2026-10-22（新 Logo、Windows 安装包、中国大陆镜像）。新的 agent 只读本文件即可接手。
+> 最后更新：2026-10-22（代码审查修复、内容扫描与后台 I/O 优化、schema v3；详见第 15 节）。新的 agent 只读本文件即可接手。
 > 所有“实测”结论都来自本机真实运行（Windows 11 Pro 10.0.26200，i7-14650HX，32 GB 内存，JDK 21.0.6 Temurin，网络约 0.8–1 MB/s）。
 
 ## 1. 产品目标与范围
@@ -27,6 +27,9 @@ Minecraft Java 版启动器：启动快、资源占用低、实例隔离可靠�
 - **镜像**：设置中的下载源为 `official` 或 `china`（旧值 `bmclapi` 读取时自动转换为 `china`）。`china` 模式下，元数据与文件都优先走镜像：Mojang（piston-meta / launchermeta / piston-data / libraries / resources）、Fabric meta 与各加载器 Maven 走 BMCLAPI，Modrinth API 与 CDN 走 MCIM；每个请求都以官方 URL 作为后备。镜像主机出现连接错误、5xx、429 或重试耗尽时进入 10 分钟冷却（单个文件 404 不算）。映射表与冷却逻辑在 `net.rs`（`china_mirror`、`candidate_urls`、`send`），`FileSpec::new` 自动带上候选地址。信任模型：镜像模式下元数据也来自镜像，文件仍按元数据中的哈希校验。Microsoft 认证与 CurseForge 从不经过镜像。NeoForge 版本列表改为读取标准 `maven-metadata.xml`（镜像也提供）。
 - **OptiFine**：不自动下载（官网无 API、广告分发），用户选择本地文件。
 - **Microsoft 登录**：设备码流程，公共客户端，无密钥；应用 ID 由用户在设置中填写。
+- **启动与后台文件操作互斥**：`AppState::begin_launch` / `begin_instance_operation` 返回 RAII guard，进入预检前占用实例；失败、取消 future 或操作返回时释放。复制、删除、导入本地文件、更换加载器的后台文件操作也占用该实例。更换加载器必须通过 `InstanceGuard::handoff` 原子地把占用移交给已入队的安装任务，避免任务刚开始便把自身判为 busy。
+- **内容扫描**：schema v3 的 `content_fingerprints` 保存文件大小与纳秒修改时间；未变文件不重复计算哈希、不写 DB。变化时重算 SHA-1，只有内容确实改变才清除线上项目/版本身份。文件名匹配使用 HashMap/HashSet，扫描写入一个事务，哈希计算在 DB 锁外完成。升级后首次扫描会计算哈希建立指纹。
+- **HTTP 连接复用**：保存选中实例、主题等非网络设置不重配下载引擎；只有代理变化才重建 reqwest 客户端，只有实际切换镜像模式才清空镜像冷却状态。
 
 ## 3. 目录结构与入口
 
@@ -134,10 +137,11 @@ cd src-tauri && cargo run --features cli --bin cubelaunch-cli -- <list|create|re
 
 ## 8. 数据结构与位置
 默认数据目录：Windows `%APPDATA%\CubeLaunch`。
-- `cubelaunch.db`（schema v2）：
+- `cubelaunch.db`（schema v3）：
   - `instances(id, name, dir_name UNIQUE, mc_version, loader, loader_version, optifine, version_id, group_name, favorite, icon, settings JSON, install_state, created_at, last_played, play_time_secs)`
   - `content(id, instance_id→instances ON DELETE CASCADE, kind, file_name, enabled, source, project_id, version_id, version_number, title, sha1, sha512, size, client_side, server_side, dependency_of, installed_at, UNIQUE(instance_id,kind,file_name))`
   - `content_history`（v2，被替换文件的备份路径，用于回退）
+  - `content_fingerprints(content_id→content ON DELETE CASCADE, size, modified_ns)`（v3，扫描缓存；修改时间以十进制纳秒字符串保存，不改变前端 Installed 类型）
   - `accounts(id, kind, username, uuid, xuid, expires_at, active, created_at)`——令牌在系统凭据管理器（服务名 `CubeLaunch`，键 `account:<id>:refresh` / `account:<id>:mc`，长值分块为 `#0..#n`）
   - `settings(key, value)`（`global` 键为 GlobalSettings JSON，未知字段向前兼容）
   - `jobs`（任务持久化，用于重试与重启恢复）、`servers`、`play_sessions`
@@ -147,9 +151,9 @@ cd src-tauri && cargo run --features cli --bin cubelaunch-cli -- <list|create|re
 - 日志：`logs/launcher.<日期>.log`（脱敏，保留 7 个）。
 
 ## 9. 已运行的验证与结果
-- `cargo test --lib`：97 通过，0 失败，2 忽略（需真实网络 / 系统凭据存储）。覆盖：实例路径隔离与同版本多实例、复制/删除影响范围、版本元数据解析与规则（含 versionRange、default-user-jvm）、继承合并、启动参数（中文/空格路径、内存、旧版参数、快速加入服务器）、Java 选择与内存校验、加载器版本映射、依赖解析（固定版本、可选依赖、循环、冲突、无兼容版本、仅服务端）、jar 内版本谓词（Fabric 与 Maven 范围）、下载（校验、哈希不匹配、断点续传、服务器不支持续传、重试与回退、取消、暂停/继续、缓存复用）、任务（去重、失败重试、重启恢复）、安全解压、存档备份恢复、整合包校验、内容启用/禁用/卸载/回退、数据库迁移、设置持久化、脱敏、离线 UUID。
+- `cargo test --lib`：本轮新增回归测试，最终数量与结果见第 15 节。原有覆盖：实例路径隔离与同版本多实例、复制/删除影响范围、版本元数据解析与规则（含 versionRange、default-user-jvm）、继承合并、启动参数（中文/空格路径、内存、旧版参数、快速加入服务器）、Java 选择与内存校验、加载器版本映射、依赖解析（固定版本、可选依赖、循环、冲突、无兼容版本、仅服务端）、jar 内版本谓词（Fabric 与 Maven 范围）、下载（校验、哈希不匹配、断点续传、服务器不支持续传、重试与回退、取消、暂停/继续、缓存复用）、任务（去重、失败重试、重启恢复）、安全解压、存档备份恢复、整合包校验、内容启用/禁用/卸载/回退、数据库迁移、设置持久化、脱敏、离线 UUID。
 - `pnpm check`：tsc、eslint（0 错误 0 警告）、vitest（4 个）通过。
-- 性能（release 构建，本机，数据目录含 5 个实例）：窗口出现 93 ms（首次 450 ms）；首页渲染出真实数据 ≤ 0.77 s（含轮询误差）；空闲时 cubelaunch.exe 私有内存约 19 MB（工作集约 48 MB），WebView2 共 7 个进程私有内存约 195 MB；cubelaunch.exe 14.6 MB；NSIS 安装包见第 12 节最新大小。
+- 性能（前轮 release 构建的历史基线，本机，数据目录含 5 个实例；本轮未重新测量这些指标）：窗口出现 93 ms（首次 450 ms）；首页渲染出真实数据 ≤ 0.77 s（含轮询误差）；空闲时 cubelaunch.exe 私有内存约 19 MB（工作集约 48 MB），WebView2 共 7 个进程私有内存约 195 MB；cubelaunch.exe 14.6 MB。
 - 真实端到端：见第 4 节“已实现且实测”。
 - 截图检查（通过 WebView2 远程调试驱动真实窗口）：主页、实例库、实例详情（概览/模组/光影/Java 与内存/完整性检查）、发现（真实 Modrinth 搜索与详情）、下载任务、账户、设置、新建实例对话框；深色与浅色主题；900×600 最小窗口。截图在 `.dev-data/shots/`（不提交）。界面检查中发现并修复：页签栏多余滚动条、搜索框被挤压、下载记录前导“·”、光影运行环境误判（slug/ID 不一致）。
 - 未覆盖：见第 4 节“已实现未实测”。
@@ -160,8 +164,11 @@ cd src-tauri && cargo run --features cli --bin cubelaunch-cli -- <list|create|re
 - 用 CLI 安装内容时可传入 slug；解析器现会统一转为项目 ID。若旧数据里 `content.project_id` 是 slug，光影运行环境检测会失效（开发数据已修正）。
 - 游戏中途被外部（任务管理器）结束时退出码非 0，会显示崩溃对话框；启动器内“停止”已区分为非崩溃（`launch/mod.rs`）。
 - clippy 仍有 9 条风格建议（sort_by_key、复杂类型等），不影响功能。
-- NSIS 安装包（6.8 MB）未签名，Windows SmartScreen 可能提示“未知发布者”。GitHub Actions 工作流已添加但尚未在 GitHub 上运行过。
+- NSIS 安装包未签名，Windows SmartScreen 可能提示“未知发布者”。推送 main 会触发 GitHub Actions 构建；远程 CI 结果以对应运行记录为准，不把本地打包成功等同于远程 CI 已通过。
 - 界面尚无全局键盘快捷键说明页（已支持 Ctrl+1…6 切换页面、焦点样式、ARIA 角色）。
+- 依赖解析不是完整的版本约束求解器：同一项目若已经选定版本，随后遇到不同的固定版本要求，会明确报告冲突，不会静默忽略；jar 检查不会为了满足固定版本而擅自替换该依赖，也不会放行新产生的缺失依赖。
+- 文件扫描以大小和修改时间为变化提示，无法发现刻意同时保留大小与修改时间的修改；指纹缓存不是内容安全校验的替代品。首次扫描旧数据、复制/导入后的新实例会重新计算内容哈希。
+- 前端生产构建仍有单个 JS chunk 超过 500 kB 的提示，可后续评估页面懒加载；本轮没有更改前端加载策略。
 
 ## 11. 平台与外部限制
 - 登录：Microsoft 要求每个第三方启动器自行注册应用并经 Mojang 审核；CubeLaunch 不内置任何应用 ID 或密钥。
@@ -175,7 +182,7 @@ cd src-tauri && cargo run --features cli --bin cubelaunch-cli -- <list|create|re
 - 仓库：git@github.com:HarryNotF0und/CubeLaunch.git，分支 `main`（按用户要求直接在 main 开发）。
 - 起点提交 `6c43b0b Initial commit`（仅 LICENSE）为已有内容；其后所有提交均为本轮开发。
 - 本地 git 身份（仅本仓库）：HarryNotFound / sio2harry@gmail.com。
-- 未推送到远程（推送需用户确认）。
+- 审查基线为 `59a989c`；本轮用户已明确授权修复、优化、更新交接文档并推送到 `origin/main`。后续推送仍以当次用户授权为准。
 - `.dev-data/`（测试数据、截图）已在 .gitignore 中。
 
 ## 13. 接手建议
@@ -194,3 +201,29 @@ cd src-tauri && cargo run --features cli --bin cubelaunch-cli -- <list|create|re
 - 数据库迁移只能追加（`db.rs` 的 MIGRATIONS 数组末尾新增），不得修改已发布的迁移。
 - 更换加载器前自动备份 mods/config/options.txt；内容更新会把旧文件移入 `backups/content` 并记录在 `content_history`，可回退。
 - 系统凭据管理器中的 `CubeLaunch` 条目是用户登录凭据，不要在测试中清空。
+
+## 15. 2026-10-22 代码审查修复与性能优化
+
+### 修复内容
+- 内容回退备份改为“时间戳 + UUID + 文件名”，通过不覆盖已有目标的硬链接归档；不支持硬链接时使用 `create_new` 复制。快速重复归档同名文件不再覆盖旧备份，旧命名备份仍可回退。
+- 原版资源包、光影包不再进入模组加载器校验，避免下载完成后报 `no_loader`。
+- 启动预检前先占用实例，阻止主页多个启动按钮并发创建同一实例的 Java 进程；失败释放占用。后台文件操作与启动使用同一占用机制。
+- 依赖计划只把已启用内容当成可用前置；安装前不再过滤新模组的 `missing` 违规。“修复依赖”入口同样排除禁用项，检查固定版本，并拒绝含冲突或未解析项的计划。
+- 已安装依赖若不符合固定 `version_id`，会生成替换项；传递依赖的固定版本冲突明确报告；仅含 `version_id` 的依赖也会解析所属项目。jar 约束回退不允许静默改变平台声明的固定依赖。
+- 同名文件被外部替换后，更新 SHA-1/大小并清除过期的线上身份与版本；单纯修改时间变化、内容哈希未变时保留身份。
+- 限速等待可被暂停、取消打断；取消/暂停不再向全局限速器留下大额未来欠额。取消已暂停的下载也会清理 `.part`；控制通道关闭时不会陷入空转。
+
+### 性能与线程规则
+- 内容扫描的文件名匹配从 O(n²) 改为 O(n)，排序缓存比较键；数据库同步批量提交。未变文件的后续扫描不重算哈希、不做数据库写入。
+- 内容列表扫描、实例复制/删除/删除预览、更换加载器时的压缩备份、本地文件导入均改为异步 Tauri 命令，并通过 `AppState::blocking` 执行文件工作；前端 invoke 接口不变。
+- 启动前存档备份与 natives 解压放入 `spawn_blocking`，避免阻塞 Tokio 工作线程。
+- 非网络设置保存不重建 HTTP 连接池，下载选项变化也复用客户端，只有代理变化才重建。回归测试使用本机 keep-alive HTTP 服务验证保存设置、调整并发后三次请求只建立一次 TCP 连接。
+
+### 验证与边界
+- 本轮测试全部使用独立临时目录、本机 HTTP 测试服务与构造元数据；未修改实际实例、存档或系统凭据，也未重新下载游戏/整合包。
+- `cargo test --lib`：117 通过、0 失败、2 忽略（比审查基线新增 20 个回归测试）。新增覆盖：原版资源包/光影包完整安装步骤、禁用前置与缺失依赖拦截、固定版本替换与传递冲突、固定依赖不被 jar 回退擅改、同名备份多次回退、同大小文件替换后身份失效、旧记录首次建立指纹、未变扫描零数据库写入、v2→v3 保留内容并级联清理指纹、并发启动占用与失败释放、后台操作到任务的占用交接、HTTP keep-alive 复用、低限速暂停/取消/恢复、暂停后取消清理与控制通道关闭。默认忽略的两个测试仍需真实外网或系统凭据环境。
+- `pnpm check` 与 `pnpm build` 已通过；`cargo clippy --lib --tests` 已通过，仍有原有风格提示；Rust 文件执行了 `cargo fmt`。
+- Windows release 编译成功（本次约 15 分 59 秒，`lto=true` / `codegen-units=1` 会分别优化库与可执行文件，耗时较长）。首次打包因沙箱网络禁止下载 NSIS 工具而失败，随后复用已编译产物运行 `pnpm tauri bundle --bundles nsis`，下载并校验打包工具后成功生成安装包。
+- 本轮产物：`src-tauri/target/release/cubelaunch.exe`（15,455,232 字节），`src-tauri/target/release/bundle/nsis/CubeLaunch_0.1.0_x64-setup.exe`（7,145,909 字节，6.81 MiB）。未提交构建产物到 Git，也未重新执行安装卸载实测。
+- 若以后只有打包工具下载失败，不必重新全量编译：使用 `pnpm tauri bundle --bundles nsis --no-binary-patching` 复用已成功编译且已写入 bundle 类型的 exe。此次未加最后一个参数，重复 patch 提示找不到原 marker，但 NSIS 成功生成；自动更新仍未启用。
+- 不把单元测试等同于真实游戏验证：本轮没有重跑前文的原版/Fabric/Forge/NeoForge 启动、正版登录或安装器安装卸载流程，也没有给出优化后的启动耗时/内存/吞吐量数值。

@@ -58,11 +58,17 @@ pub fn normalize_mirror(mode: &str) -> &'static str {
 
 pub fn set_mirror_mode(mode: &str) {
     *MIRROR_MODE.write().unwrap_or_else(|e| e.into_inner()) = normalize_mirror(mode).to_string();
-    MIRROR_DOWN.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    MIRROR_DOWN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
 }
 
 pub fn mirror_mode() -> String {
-    let m = MIRROR_MODE.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let m = MIRROR_MODE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     if m.is_empty() { "official".into() } else { m }
 }
 
@@ -82,7 +88,10 @@ pub fn china_mirror(url: &str) -> Option<String> {
         ("https://maven.neoforged.net/releases", bm("/maven")),
         ("https://api.modrinth.com", format!("{MCIM}/modrinth")),
         ("https://cdn.modrinth.com", MCIM.to_string()),
-        ("https://staging-api.modrinth.com", format!("{MCIM}/modrinth")),
+        (
+            "https://staging-api.modrinth.com",
+            format!("{MCIM}/modrinth"),
+        ),
     ];
     for (from, to) in map {
         if let Some(rest) = url.strip_prefix(from)
@@ -274,7 +283,8 @@ mod tests {
         let c = candidate_urls(u);
         assert_eq!(c, vec![format!("{BMCLAPI}/maven/a/b/c.jar"), u.to_string()]);
         assert_eq!(
-            china_mirror("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json").unwrap(),
+            china_mirror("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json")
+                .unwrap(),
             format!("{BMCLAPI}/mc/game/version_manifest_v2.json")
         );
         assert_eq!(
