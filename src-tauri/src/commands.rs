@@ -293,6 +293,9 @@ pub async fn change_loader(
                 rel.starts_with("config") || rel.starts_with("mods") || rel == "options.txt"
             })?;
             instance::set_loader(&state.db, &id, &loader, loader_version.as_deref())?;
+            // The old version id belongs to the old loader: until the new install
+            // succeeds the instance must not be launchable as "ready".
+            instance::set_version_state(&state.db, &id, "pending", None)?;
             match guard.handoff(|| submit_install(&state, &instance::get(&state.db, &id)?, false)) {
                 Ok(j) => Ok(j),
                 Err(e) => {
@@ -301,6 +304,12 @@ pub async fn change_loader(
                         &id,
                         &inst.loader,
                         inst.loader_version.as_deref(),
+                    )?;
+                    instance::set_version_state(
+                        &state.db,
+                        &id,
+                        &inst.install_state,
+                        inst.version_id.as_deref(),
                     )?;
                     Err(e)
                 }

@@ -4,7 +4,7 @@ import { ArrowLeft, FolderOpen, Star } from "lucide-react";
 import { openPath } from "@tauri-apps/plugin-opener";
 import { api } from "../lib/api";
 import { useAction, useInstances } from "../lib/hooks";
-import { useApp } from "../lib/store";
+import { isActiveJob, useApp } from "../lib/store";
 import { formatPlayTime, loaderName, relativeTime } from "../lib/format";
 import { Button, Empty, InstanceIcon, Progress, Spinner } from "../components/ui";
 import { LaunchButton } from "../components/LaunchButton";
@@ -29,11 +29,12 @@ const tabs = [
 
 export function InstanceDetail({ id, tab = "overview" }: { id: string; tab?: string }) {
   const instances = useInstances();
-  const { navigate, jobs, running } = useApp();
+  const navigate = useApp((s) => s.navigate);
+  const isRunning = useApp((s) => !!s.running[id]);
+  const job = useApp((s) => s.jobs.find((j) => j.instanceId === id && isActiveJob(j.state)));
   const { run } = useAction();
   const inst = instances.data?.find((i) => i.id === id);
   const icon = useQuery({ queryKey: ["icon", id], queryFn: () => api.instanceIconData(id), enabled: inst?.icon === "custom" });
-  const job = jobs.find((j) => j.instanceId === id && ["queued", "downloading", "installing", "paused"].includes(j.state));
 
   if (instances.isLoading) return <div className="page"><Spinner /></div>;
   if (!inst) return <div className="page"><Empty title="实例不存在" action={<Button onClick={() => navigate({ page: "instances" })}>返回实例库</Button>}>它可能已被删除。</Empty></div>;
@@ -54,7 +55,7 @@ export function InstanceDetail({ id, tab = "overview" }: { id: string; tab?: str
             <span>Minecraft {inst.mcVersion}</span>·<span>{loaderName[inst.loader]} {inst.loaderVersion ?? ""}</span>
             {inst.optifine && <span className="badge">OptiFine {inst.optifine}</span>}
             {inst.group && <span className="badge">{inst.group}</span>}
-            {running[inst.id] && <span className="badge accent">运行中</span>}
+            {isRunning && <span className="badge accent">运行中</span>}
             <span>·</span><span>游玩 {formatPlayTime(inst.playTimeSecs)}</span><span>·</span><span>上次 {relativeTime(inst.lastPlayed)}</span>
           </div>
           {job && (

@@ -1,6 +1,6 @@
 # CubeLaunch 交接文档（HANDOFF.MD）
 
-> 最后更新：2026-10-22（代码审查修复、内容扫描与后台 I/O 优化、schema v3；详见第 15 节）。新的 agent 只读本文件即可接手。
+> 最后更新：2026-10-22（第二轮审查：任务系统暂停/槽位/轮询修复、更换加载器失败状态、前端订阅与分包；详见第 16 节）。新的 agent 只读本文件即可接手。
 > 所有“实测”结论都来自本机真实运行（Windows 11 Pro 10.0.26200，i7-14650HX，32 GB 内存，JDK 21.0.6 Temurin，网络约 0.8–1 MB/s）。
 
 ## 1. 产品目标与范围
@@ -152,7 +152,7 @@ cd src-tauri && cargo run --features cli --bin cubelaunch-cli -- <list|create|re
 
 ## 9. 已运行的验证与结果
 - `cargo test --lib`：本轮新增回归测试，最终数量与结果见第 15 节。原有覆盖：实例路径隔离与同版本多实例、复制/删除影响范围、版本元数据解析与规则（含 versionRange、default-user-jvm）、继承合并、启动参数（中文/空格路径、内存、旧版参数、快速加入服务器）、Java 选择与内存校验、加载器版本映射、依赖解析（固定版本、可选依赖、循环、冲突、无兼容版本、仅服务端）、jar 内版本谓词（Fabric 与 Maven 范围）、下载（校验、哈希不匹配、断点续传、服务器不支持续传、重试与回退、取消、暂停/继续、缓存复用）、任务（去重、失败重试、重启恢复）、安全解压、存档备份恢复、整合包校验、内容启用/禁用/卸载/回退、数据库迁移、设置持久化、脱敏、离线 UUID。
-- `pnpm check`：tsc、eslint（0 错误 0 警告）、vitest（4 个）通过。
+- `pnpm check`：tsc、eslint（0 错误 0 警告）、vitest（4 个）通过。最新 `cargo test --lib` 结果见第 16 节。
 - 性能（前轮 release 构建的历史基线，本机，数据目录含 5 个实例；本轮未重新测量这些指标）：窗口出现 93 ms（首次 450 ms）；首页渲染出真实数据 ≤ 0.77 s（含轮询误差）；空闲时 cubelaunch.exe 私有内存约 19 MB（工作集约 48 MB），WebView2 共 7 个进程私有内存约 195 MB；cubelaunch.exe 14.6 MB。
 - 真实端到端：见第 4 节“已实现且实测”。
 - 截图检查（通过 WebView2 远程调试驱动真实窗口）：主页、实例库、实例详情（概览/模组/光影/Java 与内存/完整性检查）、发现（真实 Modrinth 搜索与详情）、下载任务、账户、设置、新建实例对话框；深色与浅色主题；900×600 最小窗口。截图在 `.dev-data/shots/`（不提交）。界面检查中发现并修复：页签栏多余滚动条、搜索框被挤压、下载记录前导“·”、光影运行环境误判（slug/ID 不一致）。
@@ -168,7 +168,6 @@ cd src-tauri && cargo run --features cli --bin cubelaunch-cli -- <list|create|re
 - 界面尚无全局键盘快捷键说明页（已支持 Ctrl+1…6 切换页面、焦点样式、ARIA 角色）。
 - 依赖解析不是完整的版本约束求解器：同一项目若已经选定版本，随后遇到不同的固定版本要求，会明确报告冲突，不会静默忽略；jar 检查不会为了满足固定版本而擅自替换该依赖，也不会放行新产生的缺失依赖。
 - 文件扫描以大小和修改时间为变化提示，无法发现刻意同时保留大小与修改时间的修改；指纹缓存不是内容安全校验的替代品。首次扫描旧数据、复制/导入后的新实例会重新计算内容哈希。
-- 前端生产构建仍有单个 JS chunk 超过 500 kB 的提示，可后续评估页面懒加载；本轮没有更改前端加载策略。
 
 ## 11. 平台与外部限制
 - 登录：Microsoft 要求每个第三方启动器自行注册应用并经 Mojang 审核；CubeLaunch 不内置任何应用 ID 或密钥。
@@ -227,3 +226,30 @@ cd src-tauri && cargo run --features cli --bin cubelaunch-cli -- <list|create|re
 - 本轮产物：`src-tauri/target/release/cubelaunch.exe`（15,455,232 字节），`src-tauri/target/release/bundle/nsis/CubeLaunch_0.1.0_x64-setup.exe`（7,145,909 字节，6.81 MiB）。未提交构建产物到 Git，也未重新执行安装卸载实测。
 - 若以后只有打包工具下载失败，不必重新全量编译：使用 `pnpm tauri bundle --bundles nsis --no-binary-patching` 复用已成功编译且已写入 bundle 类型的 exe。此次未加最后一个参数，重复 patch 提示找不到原 marker，但 NSIS 成功生成；自动更新仍未启用。
 - 不把单元测试等同于真实游戏验证：本轮没有重跑前文的原版/Fabric/Forge/NeoForge 启动、正版登录或安装器安装卸载流程，也没有给出优化后的启动耗时/内存/吞吐量数值。
+
+## 16. 2026-10-22 第二轮审查（任务系统、加载器更换、前端渲染）
+
+审查范围：第 15 节未覆盖的 `jobs.rs`、安装/更换加载器路径、OptiFine 安装路径、前端状态订阅与打包。
+
+### 修复的 bug
+- **暂停丢失并导致任务重复运行**（`jobs.rs`）：`make_job` 创建暂停通道时丢弃了接收端，tokio `watch::Sender::send` 在没有接收端时不会更新值。因此在任务协程订阅之前暂停（例如刚排队就暂停），只改变了显示状态，任务照常运行；随后点“继续”会误判为“重启恢复的任务”，再启动一份相同任务。现改用 `send_replace`，暂停值总会被保存。
+- **排队中暂停的任务占用任务槽**：原先先获取槽位再等待取消暂停，几个暂停的排队任务即可阻塞全部任务（最多 3 个并行）。现在先等待取消暂停再取槽；取到槽后若已被暂停则归还。新增 `started` 标记，未开始的任务继续后显示“等待中”而非“下载中”。
+- **暂停状态被覆盖**：任务在两个步骤之间被暂停时，`JobCtx::download` / `installing` 会把状态改回下载中/安装中，界面显示 0 速度且没有“继续”按钮。现在暂停期间保留“已暂停”状态（阶段文字仍更新）。
+- **空闲时持续推送任务快照**：存在暂停（包括重启后恢复为暂停）或排队任务时，进度推送每 400 ms 发送全部任务快照，并触发前端整页重渲染。现在只有下载中/安装中的任务需要周期推送，暂停/排队仅在状态变化时推送。
+- **更换加载器失败后以错误的加载器启动**（`commands::change_loader` → `install::install_instance`）：数据库先写入新加载器，若安装失败或被取消，旧 `version_id` 仍在，实例被标为 `ready`，界面显示新加载器但实际启动旧版本（模组静默不加载）。现在更换时同时清空 `version_id` 并设为 `pending`（新增 `instance::set_version_state`）；排队失败时恢复原加载器、原状态与原 `version_id`。安装失败后实例显示“修复/安装”。
+- **OptiFine 独立安装同类问题**（`commands_content::install_optifine`）：原版实例写入 OptiFine 后若安装任务失败，会以原版启动却显示 OptiFine。现同样先清空 `version_id`。
+
+### 性能
+- 前端：`App`、`Toasts`、`CrashDialog` 与各页面原先用无选择器的 `useApp()` 订阅整个 store，下载期间每 400 ms 的任务推送会重渲染整个应用。现改为窄选择器 / `useShallow`；`LaunchButton` 只订阅本实例活动任务的标题，`InstanceDetail` 只订阅本实例的任务与运行状态，主页只订阅活动任务（无活动任务时列表浅比较相等，不重渲染）。
+- 前端分包：`InstanceDetail`、`Discover`、`Downloads`、`Accounts`、`Settings` 改为 `React.lazy` 懒加载（`Suspense` 显示加载指示）。启动主包从 572.6 kB（gzip 174.9 kB）降为 487.9 kB（gzip 152.4 kB），Vite 的 500 kB 告警消失。`isActiveJob` 放在 `src/lib/store.ts`。
+
+### 验证
+- `cargo test --lib`：119 通过、0 失败、2 忽略。新增：`paused_queued_job_does_not_hold_a_slot`（同时覆盖“排队即暂停再继续”不会重复运行）、`idle_paused_jobs_do_not_trigger_periodic_emits`。
+- `pnpm check`（tsc、eslint、vitest 4 个）通过；`vite build` 无分包告警；`cargo clippy --lib --tests` 无错误，风格提示数量不变；已 `cargo fmt`。
+- 真实界面冒烟（`pnpm tauri dev` + CDP，开发数据目录，无网络下载）：依次进入实例库、发现、下载任务、账户、设置、主页和实例详情，懒加载页面均正常渲染。
+- 未做：本轮未重跑游戏启动、安装包安装/卸载与性能数值测量；更换加载器失败路径只有代码与状态推理，未在真实安装失败下实测（新增的 `set_version_state` 为简单 SQL 更新）。
+
+### 审查中注意到但未修改
+- 正在下载中被暂停的任务仍占用任务槽，直到继续或取消（运行中的 runner 不能安全地中途让出槽位）。
+- 游戏日志的内存缓冲按实例保存在全局表中，删除实例后不清理（每实例最多 5000 行）。
+- Modrinth 经 MCIM 镜像时，若镜像返回的图标地址改写为镜像域名，当前 CSP 的 `img-src` 未包含 `mod.mcimirror.top`；未确认 MCIM 是否改写，因此没有改动 CSP。

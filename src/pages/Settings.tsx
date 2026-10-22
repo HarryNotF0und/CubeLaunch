@@ -5,6 +5,7 @@ import { Download, FolderOpen, RotateCcw, Trash2 } from "lucide-react";
 import { api, type GlobalSettings } from "../lib/api";
 import { useAction, useSystemInfo } from "../lib/hooks";
 import { useApp } from "../lib/store";
+import { useShallow } from "zustand/react/shallow";
 import { languages, setLanguage } from "../lib/i18n";
 import { formatBytes } from "../lib/format";
 import { Button, Confirm, ExtLink, Notice, Spinner, Switch } from "../components/ui";
@@ -12,7 +13,7 @@ import { MemoryEditor } from "../components/MemoryEditor";
 import { JavaSelect } from "../components/JavaSelect";
 
 export function SettingsPage() {
-  const { settings, setSettings } = useApp();
+  const { settings, setSettings } = useApp(useShallow((s) => ({ settings: s.settings, setSettings: s.setSettings })));
   const [s, setS] = useState<GlobalSettings | null>(settings);
   const [advanced, setAdvanced] = useState(false);
   const [reset, setReset] = useState(false);

@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, Download, ExternalLink, Heart, Package } fro
 import { api, type ContentKind, type SearchHit } from "../lib/api";
 import { useAction, useDebounced, useInstances } from "../lib/hooks";
 import { useApp } from "../lib/store";
+import { useShallow } from "zustand/react/shallow";
 import { formatBytes, formatCount, isoDate, kindName, loaderName } from "../lib/format";
 import { Button, Empty, ErrorState, ExtLink, Notice, SearchInput, Spinner, Switch } from "../components/ui";
 import { InstallPlanDialog } from "../dialogs/InstallPlan";
@@ -20,7 +21,7 @@ const sorts = [
 
 export function DiscoverPage() {
   const instances = useInstances();
-  const { targetInstance, setTargetInstance } = useApp();
+  const { targetInstance, setTargetInstance } = useApp(useShallow((s) => ({ targetInstance: s.targetInstance, setTargetInstance: s.setTargetInstance })));
   const [source, setSource] = useState<"modrinth" | "curseforge">("modrinth");
   const [kind, setKind] = useState<ContentKind>("mod");
   const [query, setQuery] = useState("");

@@ -282,6 +282,22 @@ pub fn set_loader(db: &Db, id: &str, loader: &str, loader_version: Option<&str>)
     Ok(())
 }
 
+/// Set install state and launch version together; `None` clears the version
+/// (used when the loader changes, so a failed reinstall can never launch the
+/// previous loader's version under the new loader's name).
+pub fn set_version_state(
+    db: &Db,
+    id: &str,
+    state: &str,
+    version_id: Option<&str>,
+) -> AppResult<()> {
+    db.conn().execute(
+        "UPDATE instances SET install_state=?2, version_id=?3 WHERE id=?1",
+        params![id, state, version_id],
+    )?;
+    Ok(())
+}
+
 pub fn set_optifine(db: &Db, id: &str, edition: Option<&str>) -> AppResult<()> {
     db.conn().execute(
         "UPDATE instances SET optifine=?2 WHERE id=?1",

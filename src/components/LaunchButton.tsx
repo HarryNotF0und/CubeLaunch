@@ -1,19 +1,18 @@
 import { Play, Square, Wrench } from "lucide-react";
 import { api, isAppError, type Instance } from "../lib/api";
 import { useAccounts, useAction } from "../lib/hooks";
-import { useApp } from "../lib/store";
+import { isActiveJob, useApp } from "../lib/store";
 import { Button } from "./ui";
 
 /** Primary action for an instance: play / stop / install / repair, with the reason
  *  shown whenever the action is unavailable. */
 export function LaunchButton({ inst, size = "md" }: { inst: Instance; size?: "sm" | "md" | "lg" }) {
   const running = useApp((s) => s.running[inst.id]);
-  const jobs = useApp((s) => s.jobs);
+  const jobTitle = useApp((s) => s.jobs.find((j) => j.instanceId === inst.id && isActiveJob(j.state))?.title ?? null);
   const toast = useApp((s) => s.toast);
   const navigate = useApp((s) => s.navigate);
   const accounts = useAccounts();
   const { busy, run } = useAction();
-  const job = jobs.find((j) => j.instanceId === inst.id && ["queued", "downloading", "installing", "paused"].includes(j.state));
 
   if (running) {
     return (
@@ -22,9 +21,9 @@ export function LaunchButton({ inst, size = "md" }: { inst: Instance; size?: "sm
       </Button>
     );
   }
-  if (job) {
+  if (jobTitle) {
     return (
-      <Button size={size} variant="primary" disabledReason={`${job.title}进行中`}>
+      <Button size={size} variant="primary" disabledReason={`${jobTitle}进行中`}>
         <Play size={14} /> 启动
       </Button>
     );

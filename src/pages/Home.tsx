@@ -3,7 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { Boxes, Clock, Download, Plus, UserRound } from "lucide-react";
 import { api } from "../lib/api";
 import { useAccounts, useInstances } from "../lib/hooks";
-import { useApp } from "../lib/store";
+import { isActiveJob, useApp } from "../lib/store";
+import { useShallow } from "zustand/react/shallow";
 import { formatBytes, formatPlayTime, loaderName, relativeTime } from "../lib/format";
 import { Button, Empty, ErrorState, InstanceIcon, Progress, Spinner } from "../components/ui";
 import { LaunchButton } from "../components/LaunchButton";
@@ -13,7 +14,10 @@ import { useState } from "react";
 export function HomePage() {
   const instances = useInstances();
   const accounts = useAccounts();
-  const { navigate, jobs, settings, targetInstance, setTargetInstance } = useApp();
+  const { navigate, settings, targetInstance, setTargetInstance } = useApp(
+    useShallow((s) => ({ navigate: s.navigate, settings: s.settings, targetInstance: s.targetInstance, setTargetInstance: s.setTargetInstance })),
+  );
+  const active = useApp(useShallow((s) => s.jobs.filter((j) => isActiveJob(j.state))));
   const [creating, setCreating] = useState(false);
 
   const list = useMemo(() => instances.data ?? [], [instances.data]);
@@ -24,7 +28,6 @@ export function HomePage() {
   }, [list, targetInstance, settings?.selectedInstance]);
   const recent = useMemo(() => [...list].filter((i) => i.lastPlayed).sort((a, b) => (b.lastPlayed ?? 0) - (a.lastPlayed ?? 0)).slice(0, 5), [list]);
   const icon = useQuery({ queryKey: ["icon", current?.id], queryFn: () => api.instanceIconData(current!.id), enabled: current?.icon === "custom" });
-  const active = jobs.filter((j) => ["queued", "downloading", "installing", "paused"].includes(j.state));
   const account = accounts.data?.find((a) => a.active);
 
   useEffect(() => {

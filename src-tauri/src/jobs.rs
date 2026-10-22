@@ -90,6 +90,8 @@ pub struct Job {
     cancel: Mutex<CancellationToken>,
     pause_tx: watch::Sender<bool>,
     speed: Mutex<(u64, f64)>,
+    /// Set once the runner holds a job slot (distinguishes queued from running).
+    started: AtomicBool,
     created_at: i64,
     updated_at: Mutex<i64>,
 }
@@ -151,8 +153,15 @@ impl JobCtx {
     pub fn check(&self) -> AppResult<()> {
         self.control().check()
     }
+    fn paused(&self) -> bool {
+        *self.job.pause_tx.borrow()
+    }
     pub async fn download(&self, files: Vec<FileSpec>) -> AppResult<()> {
-        self.mgr.set_state(&self.job, JobState::Downloading, None);
+        // A job paused between steps must keep showing "paused" (with its resume
+        // button) while the engine waits, instead of looking like a stalled download.
+        if !self.paused() {
+            self.mgr.set_state(&self.job, JobState::Downloading, None);
+        }
         self.engine
             .download_all(files, &self.job.progress, &self.control())
             .await
@@ -163,7 +172,9 @@ impl JobCtx {
     }
     pub fn installing(&self, text: impl Into<String>) {
         self.phase(text);
-        self.mgr.set_state(&self.job, JobState::Installing, None);
+        if !self.paused() {
+            self.mgr.set_state(&self.job, JobState::Installing, None);
+        }
     }
     pub fn engine(&self) -> &Arc<Engine> {
         &self.engine
@@ -238,7 +249,9 @@ impl JobManager {
                 };
             } else {
                 sp.1 = 0.0;
-                if st.is_active() {
+                // Queued/paused jobs only change through set_state (which emits);
+                // polling them would re-send every snapshot 2.5×/s while idle.
+                if st == JobState::Installing {
                     any = true;
                 }
             }
@@ -371,6 +384,7 @@ impl JobManager {
             cancel: Mutex::new(CancellationToken::new()),
             pause_tx,
             speed: Mutex::new((0, 0.0)),
+            started: AtomicBool::new(false),
             created_at,
             updated_at: Mutex::new(created_at),
         })
@@ -399,19 +413,27 @@ impl JobManager {
         let me = self.clone();
         tokio::spawn(async move {
             let ctl = job.control();
-            // wait for a job slot (queued state)
-            let permit = tokio::select! {
-                p = me.slots.acquire() => p.ok(),
-                _ = ctl.cancel.cancelled() => None,
+            // Wait for a job slot. A job paused while queued must not hold a slot,
+            // otherwise a few paused jobs block every other task.
+            let permit = loop {
+                if ctl.wait_unpaused().await.is_err() {
+                    me.set_state(&job, JobState::Cancelled, None);
+                    return;
+                }
+                let p = tokio::select! {
+                    p = me.slots.acquire() => p.ok(),
+                    _ = ctl.cancel.cancelled() => None,
+                };
+                let Some(p) = p else {
+                    me.set_state(&job, JobState::Cancelled, None);
+                    return;
+                };
+                if !*ctl.paused.borrow() {
+                    break p;
+                }
+                drop(p); // paused while waiting: give the slot back
             };
-            if permit.is_none() {
-                me.set_state(&job, JobState::Cancelled, None);
-                return;
-            }
-            if ctl.wait_unpaused().await.is_err() {
-                me.set_state(&job, JobState::Cancelled, None);
-                return;
-            }
+            job.started.store(true, Ordering::Relaxed);
             me.set_state(&job, JobState::Downloading, None);
             let ctx = Arc::new(JobCtx {
                 job: job.clone(),
@@ -439,7 +461,7 @@ impl JobManager {
             .get(id)
             .ok_or_else(|| AppError::not_found("任务不存在"))?;
         if matches!(job.state(), JobState::Queued | JobState::Downloading) {
-            let _ = job.pause_tx.send(true);
+            job.pause_tx.send_replace(true);
             self.set_state(&job, JobState::Paused, None);
             Ok(())
         } else {
@@ -455,8 +477,13 @@ impl JobManager {
             JobState::Paused => {
                 // A job restored after restart has no running task yet.
                 if *job.pause_tx.borrow() {
-                    let _ = job.pause_tx.send(false);
-                    self.set_state(&job, JobState::Downloading, None);
+                    job.pause_tx.send_replace(false);
+                    let next = if job.started.load(Ordering::Relaxed) {
+                        JobState::Downloading
+                    } else {
+                        JobState::Queued
+                    };
+                    self.set_state(&job, next, None);
                 } else {
                     let runner = self.build_runner(&job.kind, &job.params)?;
                     self.set_state(&job, JobState::Queued, None);
@@ -484,7 +511,7 @@ impl JobManager {
         if st == JobState::Paused && !*job.pause_tx.borrow() {
             self.set_state(&job, JobState::Cancelled, None);
         }
-        let _ = job.pause_tx.send(false);
+        job.pause_tx.send_replace(false);
         Ok(())
     }
 
@@ -622,6 +649,11 @@ mod tests {
                         Box::pin(async move {
                             match kind.as_str() {
                                 "fail" => Err(AppError::new("x", "boom")),
+                                // holds its slot until cancelled
+                                "block" => {
+                                    ctx.control().cancel.cancelled().await;
+                                    Err(AppError::cancelled())
+                                }
                                 "dl" => {
                                     let url = params["url"].as_str().unwrap().to_string();
                                     let dest = params["dest"].as_str().unwrap().to_string();
@@ -637,6 +669,71 @@ mod tests {
             },
         ));
         m
+    }
+
+    async fn wait_state(m: &Arc<JobManager>, id: &str, want: JobState) {
+        for _ in 0..200 {
+            if m.get(id).unwrap().state() == want {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("job {id} never reached {want:?}");
+    }
+
+    #[tokio::test]
+    async fn paused_queued_job_does_not_hold_a_slot() {
+        let m = mgr();
+        let blockers: Vec<String> = (0..MAX_PARALLEL_JOBS)
+            .map(|i| {
+                m.submit("block", "b", None, serde_json::json!({ "i": i }))
+                    .unwrap()
+            })
+            .collect();
+        for b in &blockers {
+            wait_state(&m, b, JobState::Downloading).await;
+        }
+        // queued behind the blockers, then paused
+        let paused = m
+            .submit("block", "p", None, serde_json::json!({ "p": 1 }))
+            .unwrap();
+        m.pause(&paused).unwrap();
+        let next = m
+            .submit("noop", "n", None, serde_json::json!({ "n": 1 }))
+            .unwrap();
+        // free exactly one slot: the paused job must not take it
+        m.cancel(&blockers[0]).unwrap();
+        assert_eq!(wait_done(&m, &next).await, JobState::Done);
+        assert_eq!(m.get(&paused).unwrap().state(), JobState::Paused);
+        // resuming a job that never started reports "queued", not "downloading"
+        m.cancel(&blockers[1]).unwrap();
+        m.resume(&paused).unwrap();
+        let st = m.get(&paused).unwrap().state();
+        assert!(
+            matches!(st, JobState::Queued | JobState::Downloading),
+            "{st:?}"
+        );
+        for id in [&blockers[2], &paused] {
+            m.cancel(id).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn idle_paused_jobs_do_not_trigger_periodic_emits() {
+        let db = Arc::new(Db::open_in_memory().unwrap());
+        db.conn()
+            .execute(
+                "INSERT INTO jobs(id,kind,title,params,state,created_at,updated_at) VALUES('j1','noop','t','{}','downloading',1,1)",
+                [],
+            )
+            .unwrap();
+        let m = JobManager::new(Arc::new(engine()), db);
+        m.restore().unwrap();
+        assert_eq!(m.get("j1").unwrap().state(), JobState::Paused);
+        assert!(
+            !m.update_speeds(),
+            "a paused job alone must not keep the emitter busy"
+        );
     }
 
     async fn wait_done(m: &Arc<JobManager>, id: &str) -> JobState {

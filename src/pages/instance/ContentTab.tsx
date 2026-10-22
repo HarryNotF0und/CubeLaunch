@@ -7,6 +7,7 @@ import { ArrowUpCircle, FileSearch, FolderOpen, History, Plus, Trash2, Upload } 
 import { api, type Installed, type Instance, type UpdateInfo } from "../../lib/api";
 import { useAction } from "../../lib/hooks";
 import { useApp } from "../../lib/store";
+import { useShallow } from "zustand/react/shallow";
 import { formatBytes, kindName, relativeTime } from "../../lib/format";
 import { Button, Confirm, Dialog, Empty, ErrorState, Notice, SearchInput, Spinner, Switch } from "../../components/ui";
 import { InstallPlanDialog } from "../../dialogs/InstallPlan";
@@ -25,7 +26,7 @@ export function ContentTab({ inst, kind }: { inst: Instance; kind: "mod" | "shad
   const [planFor, setPlanFor] = useState<{ projectId: string; title: string } | null>(null);
   const { run, busy } = useAction();
   const qc = useQueryClient();
-  const { navigate, setTargetInstance } = useApp();
+  const { navigate, setTargetInstance } = useApp(useShallow((s) => ({ navigate: s.navigate, setTargetInstance: s.setTargetInstance })));
   const running = useApp((s) => s.running[inst.id]);
   const parent = useRef<HTMLDivElement>(null);
 

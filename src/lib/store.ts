@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { ExitInfo, GlobalSettings, Job, RunningGame } from "./api";
+import type { ExitInfo, GlobalSettings, Job, JobState, RunningGame } from "./api";
 
 export type Page = "home" | "instances" | "instance" | "discover" | "downloads" | "accounts" | "settings";
 
@@ -60,3 +60,5 @@ export const useApp = create<AppStore>((set) => ({
   targetInstance: null,
   setTargetInstance: (targetInstance) => set({ targetInstance }),
 }));
+
+export const isActiveJob = (s: JobState) => s === "queued" || s === "downloading" || s === "installing" || s === "paused";

@@ -1,18 +1,21 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Boxes, Compass, Download, Home as HomeIcon, Settings as SettingsIcon, UserRound, X, Gamepad2 } from "lucide-react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api, type Instance } from "./lib/api";
-import { useApp, type Page } from "./lib/store";
+import { isActiveJob, useApp, type Page } from "./lib/store";
+import { useShallow } from "zustand/react/shallow";
 import { useAccounts, useBackendEvents, useInstances, useTheme } from "./lib/hooks";
 import { setLanguage, t, useLanguage } from "./lib/i18n";
-import { Button, Dialog, Notice } from "./components/ui";
+import { Button, Dialog, Notice, Spinner } from "./components/ui";
 import { HomePage } from "./pages/Home";
 import { InstancesPage } from "./pages/Instances";
-import { InstanceDetail } from "./pages/InstanceDetail";
-import { DiscoverPage } from "./pages/Discover";
-import { DownloadsPage } from "./pages/Downloads";
-import { AccountsPage } from "./pages/Accounts";
-import { SettingsPage } from "./pages/Settings";
+// Home and the library load with the app; other pages are split out so the
+// startup bundle stays small (Discover pulls in the Markdown renderer, etc.).
+const InstanceDetail = lazy(() => import("./pages/InstanceDetail").then((m) => ({ default: m.InstanceDetail })));
+const DiscoverPage = lazy(() => import("./pages/Discover").then((m) => ({ default: m.DiscoverPage })));
+const DownloadsPage = lazy(() => import("./pages/Downloads").then((m) => ({ default: m.DownloadsPage })));
+const AccountsPage = lazy(() => import("./pages/Accounts").then((m) => ({ default: m.AccountsPage })));
+const SettingsPage = lazy(() => import("./pages/Settings").then((m) => ({ default: m.SettingsPage })));
 import { DropHandler } from "./dialogs/DropHandler";
 
 const nav: { page: Page; label: string; icon: typeof HomeIcon }[] = [
@@ -27,11 +30,17 @@ const nav: { page: Page; label: string; icon: typeof HomeIcon }[] = [
 export default function App() {
   useLanguage();
   useBackendEvents();
-  const { route, navigate, jobs, settings, setSettings, running } = useApp();
+  // Narrow subscriptions: job progress arrives every 400 ms during downloads and
+  // must not re-render the whole app tree.
+  const route = useApp((s) => s.route);
+  const navigate = useApp((s) => s.navigate);
+  const settings = useApp((s) => s.settings);
+  const setSettings = useApp((s) => s.setSettings);
+  const activeJobs = useApp((s) => s.jobs.filter((j) => isActiveJob(j.state)).length);
+  const runningCount = useApp((s) => Object.keys(s.running).length);
   useTheme(settings?.theme);
   const accounts = useAccounts();
   const activeAccount = accounts.data?.find((a) => a.active);
-  const activeJobs = jobs.filter((j) => ["queued", "downloading", "installing", "paused"].includes(j.state)).length;
   const [dropped, setDropped] = useState<string[] | null>(null);
   const [dragging, setDragging] = useState(false);
   const instances = useInstances();
@@ -90,7 +99,6 @@ export default function App() {
     }
   })();
 
-  const runningCount = Object.keys(running).length;
   const currentPage = route.page === "instance" ? "instances" : route.page;
 
   return (
@@ -120,7 +128,9 @@ export default function App() {
           </button>
         </div>
       </nav>
-      <main className="main">{page}</main>
+      <main className="main">
+        <Suspense fallback={<div className="page"><Spinner /></div>}>{page}</Suspense>
+      </main>
       <Toasts />
       <CrashDialog instances={instances.data ?? []} />
       {dragging && <div className="drop-overlay">松开以导入模组、资源包、光影包或整合包</div>}
@@ -130,7 +140,7 @@ export default function App() {
 }
 
 function Toasts() {
-  const { toasts, dismiss } = useApp();
+  const { toasts, dismiss } = useApp(useShallow((s) => ({ toasts: s.toasts, dismiss: s.dismiss })));
   return (
     <div className="toasts" role="status" aria-live="polite">
       {toasts.map((t) => (
@@ -154,7 +164,9 @@ function Toasts() {
 }
 
 function CrashDialog({ instances }: { instances: Instance[] }) {
-  const { lastExit, setLastExit, navigate } = useApp();
+  const { lastExit, setLastExit, navigate } = useApp(
+    useShallow((s) => ({ lastExit: s.lastExit, setLastExit: s.setLastExit, navigate: s.navigate })),
+  )
   if (!lastExit) return null;
   const inst = instances.find((i) => i.id === lastExit.instanceId);
   return (

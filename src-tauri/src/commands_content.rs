@@ -833,6 +833,9 @@ pub async fn install_optifine(
     .await
     .map_err(|e| AppError::new("internal", "安装失败").with_detail(e))??;
     if inst.loader == "vanilla" {
+        // Until the OptiFine version is installed, don't launch plain vanilla under
+        // an "OptiFine" label: a failed install leaves the instance needing repair.
+        instance::set_version_state(&st.db, &inst.id, "pending", None)?;
         crate::commands::submit_install(&st, &instance::get(&st.db, &inst.id)?, false)?;
     }
     st.emit("instances://changed", &inst.id);

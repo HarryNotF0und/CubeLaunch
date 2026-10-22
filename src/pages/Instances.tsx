@@ -5,6 +5,7 @@ import { openPath } from "@tauri-apps/plugin-opener";
 import { api, type Instance } from "../lib/api";
 import { useAction, useInstances } from "../lib/hooks";
 import { useApp } from "../lib/store";
+import { useShallow } from "zustand/react/shallow";
 import { formatPlayTime, loaderName, relativeTime } from "../lib/format";
 import { Button, Empty, ErrorState, InstanceIcon, Menu, MenuItem, MenuSep, SearchInput, Spinner } from "../components/ui";
 import { LaunchButton } from "../components/LaunchButton";
@@ -16,7 +17,7 @@ const stateLabel: Record<string, string> = { pending: "未安装", installing: "
 
 export function InstancesPage() {
   const instances = useInstances();
-  const { navigate, settings, setSettings, running } = useApp();
+  const { navigate, settings, setSettings, running } = useApp(useShallow((s) => ({ navigate: s.navigate, settings: s.settings, setSettings: s.setSettings, running: s.running })));
   const [q, setQ] = useState("");
   const [loader, setLoader] = useState("all");
   const [group, setGroup] = useState("all");
