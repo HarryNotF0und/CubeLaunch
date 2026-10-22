@@ -112,7 +112,7 @@ function LauncherImport({ onDone }: { onDone: () => void }) {
   }
   async function importOne(c: Candidate) {
     const r = await run(() => api.importLauncherInstance(c, { name: c.name, includeSaves: saves, includeScreenshots: false, includeLogs: false }), {
-      success: `已导入 ${c.name}，正在补全游戏文件`,
+      success: `已导入 ${c.name}，正在复用本地游戏文件并补全缺失部分`,
     });
     if (r) {
       qc.invalidateQueries({ queryKey: ["instances"] });
@@ -127,7 +127,7 @@ function LauncherImport({ onDone }: { onDone: () => void }) {
         <span className="grow" />
         <label className="check small"><input type="checkbox" checked={saves} onChange={(e) => setSaves(e.target.checked)} /> 复制存档</label>
       </div>
-      <p className="hint">只读取源目录，不会修改或删除其他启动器的文件。导入时复制模组、配置、资源包等到新的独立实例。</p>
+      <p className="hint">只读取源目录，不会修改或删除其他启动器的文件。导入时复制模组、配置、资源包等到新的独立实例；源目录里已有的游戏本体、依赖库和资源文件校验无误后直接复用，不会重新下载。</p>
       {list === null ? null : list.length === 0 ? (
         <Empty title="没有找到可导入的实例">可以手动选择 .minecraft 目录或 Prism/MultiMC 的数据目录。</Empty>
       ) : (

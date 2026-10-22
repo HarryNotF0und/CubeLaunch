@@ -278,3 +278,14 @@ cd src-tauri && cargo run --features cli --bin cubelaunch-cli -- <list|create|re
 - 验证：`cargo test --lib` 122 通过、0 失败、2 忽略；`pnpm check` 通过；`cargo fmt --check` 通过。
 - 测试遗留：开发数据目录（`.dev-data/测试 数据`）中的“UI 安装测试”“UI 安装测试 2”未能删除：各实例的 `minecraft` 目录被外部进程占用（关闭 CubeLaunch 后仍无法重命名，ACL 正常，疑似本机安全软件），应用正确提示“无法删除实例目录，可能有文件正被其他程序占用”。重启后可再删除；不影响代码。
 - 未做：本轮没有重跑游戏启动、正版登录与安装包安装/卸载。
+
+## 18. 2026-10-22 从其他启动器导入时复用本地游戏文件
+
+- **问题**：“导入 → 其他启动器”只复制模组、配置、存档等，随后的安装任务把游戏本体、依赖库、资源文件（数百 MB）全部重新下载，即使源 `.minecraft` 里已经有了。
+- **实现**（`src-tauri/src/reuse.rs`）：
+  - `roots_for(game_dir)`：从导入的游戏目录向上找含 `libraries/` 或 `assets/` 的目录，覆盖官方启动器 `.minecraft`、HMCL 版本隔离 `.minecraft/versions/<id>`、Prism/MultiMC 数据目录。
+  - `fill(files, shared, roots)`：对共享库中缺失的文件，在源目录找同路径文件；客户端 jar 另外查找 Prism 的 `libraries/com/mojang/minecraft/<mc>/minecraft-<mc>-client.jar` 与 HMCL 以版本名命名的 jar。**只有大小与哈希都匹配才复用**，经 `.part` 临时文件硬链接（失败则复制）后原子改名；没有哈希的文件不复用。多线程校验。
+  - 安装任务参数 `InstallParams.local_roots`（随任务持久化，默认空）。`import_launcher_instance` 用 `commands::submit_install_reusing` 提交。安装流程在版本 JSON、资源索引、全部计划文件（含 Forge 安装器依赖）下载前先复用；元数据未给哈希的库（如 Fabric loader / intermediary）会先取 Maven 旁的 `.sha1`（约 40 字节）确认后再复用。
+  - Forge/NeoForge：导入时先复用处理器的已声明输出；若所有带哈希的输出均已就位且加载器版本 JSON 的库全部存在，则跳过整个处理器链（否则无输出声明的步骤会重新下载 Mojang 映射表，约 8 MB）。修复（repair）流程不受影响，仍按原逻辑逐个检查。
+- **仍需联网的部分**：官方版本清单、Fabric 元数据/配置 JSON（KB 级）；Forge/NeoForge 安装器 jar（数 MB，其他启动器通常不保留）；源目录缺少或校验不通过的文件。Java 沿用已有检测（含官方启动器自带运行时）。
+- **验证**：`cubelaunch-cli import <dir>`（新增子命令）在空数据目录导入一个用硬链接构造的 HMCL 风格 `.minecraft`（Forge 1.20.1 与 Fabric 1.21.1 隔离版本，Forge 安装器缓存预先放入）：Forge 复用 3703/3758 个文件，耗时由 40 s 降为 9 s；Fabric 复用其余缺失文件；新共享库中非硬链接文件只有两个加载器版本 JSON（约 19 KB），两实例均为 ready，`args` 预检无问题，存档已复制。新增单测 2 个，`cargo test --lib` 124 通过；clippy（all-targets）、fmt、`pnpm check` 通过。未在真实 HMCL/Prism/官方启动器目录上实测（本机 `.minecraft` 没有游戏文件），也未在界面中点击导入（用户正在运行已安装版 CubeLaunch，单实例限制使开发版无法同时启动）。

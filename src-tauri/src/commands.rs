@@ -133,6 +133,17 @@ pub fn get_instance(state: S, id: String) -> AppResult<Instance> {
 }
 
 pub fn submit_install(state: &Arc<AppState>, inst: &Instance, verify: bool) -> AppResult<String> {
+    submit_install_reusing(state, inst, verify, &[])
+}
+
+/// Like [`submit_install`], reusing verified game files from `local_roots`
+/// (another launcher's folders) before downloading.
+pub fn submit_install_reusing(
+    state: &Arc<AppState>,
+    inst: &Instance,
+    verify: bool,
+    local_roots: &[std::path::PathBuf],
+) -> AppResult<String> {
     let title = if verify {
         format!("修复 {}", inst.name)
     } else {
@@ -142,7 +153,7 @@ pub fn submit_install(state: &Arc<AppState>, inst: &Instance, verify: bool) -> A
         "install_instance",
         &title,
         Some(&inst.id),
-        json!({"instanceId": inst.id, "verify": verify}),
+        json!({"instanceId": inst.id, "verify": verify, "localRoots": local_roots}),
     )
 }
 

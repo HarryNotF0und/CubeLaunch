@@ -4,6 +4,7 @@
 //! ```text
 //! cubelaunch-cli list
 //! cubelaunch-cli create <name> <mc> [loader] [loader_version]   (waits for install)
+//! cubelaunch-cli import <dir>                       (import every instance found, reusing its game files)
 //! cubelaunch-cli repair <instance_id>
 //! cubelaunch-cli offline <name>
 //! cubelaunch-cli args <instance_id>                  (print final launch command)
@@ -106,6 +107,26 @@ async fn main() {
                 s,
                 instance::get(&st.db, &inst.id).unwrap().install_state
             );
+        }
+        Some("import") => {
+            let dir = std::path::PathBuf::from(a(1));
+            for c in cubelaunch_lib::transfer::scan_launchers(Some(&dir)) {
+                println!(
+                    "candidate {} ({} {} {:?})",
+                    c.name, c.launcher, c.loader, c.loader_version
+                );
+                let roots = cubelaunch_lib::reuse::roots_for(std::path::Path::new(&c.game_dir));
+                let o = instance::CopyOptions {
+                    name: c.name.clone(),
+                    include_saves: true,
+                    ..Default::default()
+                };
+                let inst = cubelaunch_lib::transfer::import_candidate(&st, &c, &o)
+                    .unwrap_or_else(|e| die(e));
+                let job = commands::submit_install_reusing(&st, &inst, false, &roots)
+                    .unwrap_or_else(|e| die(e));
+                wait_job(&st, &job).await;
+            }
         }
         Some("repair") => {
             let inst = instance::get(&st.db, &a(1)).unwrap_or_else(|e| die(e));

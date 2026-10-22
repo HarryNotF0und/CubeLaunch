@@ -77,6 +77,7 @@ pub async fn ensure_vanilla_json(
     ctx: &JobCtx,
     state: &AppState,
     mc: &str,
+    local_roots: &[PathBuf],
 ) -> AppResult<VersionJson> {
     let path = state.paths.version_json(mc);
     if path.exists()
@@ -90,10 +91,13 @@ pub async fn ensure_vanilla_json(
         .iter()
         .find(|v| v.id == mc)
         .ok_or_else(|| AppError::not_found(format!("官方版本列表中没有 Minecraft {mc}")))?;
-    ctx.download(vec![
-        FileSpec::new(entry.url.clone(), path).sha1(entry.sha1.as_deref()),
-    ])
-    .await?;
+    let spec = FileSpec::new(entry.url.clone(), path).sha1(entry.sha1.as_deref());
+    crate::reuse::fill(
+        std::slice::from_ref(&spec),
+        &state.paths.shared_dir(),
+        local_roots,
+    );
+    ctx.download(vec![spec]).await?;
     read_version(&state.paths, mc)
 }
 
@@ -218,6 +222,7 @@ pub async fn plan_assets(
     paths: &Paths,
     v: &VersionJson,
     verify: bool,
+    local_roots: &[PathBuf],
 ) -> AppResult<(Vec<FileSpec>, Option<AssetIndex>)> {
     let Some(ai) = &v.asset_index else {
         return Ok((vec![], None));
@@ -230,6 +235,11 @@ pub async fn plan_assets(
         .sha1(ai.sha1.as_deref())
         .size(ai.size);
     spec.verify_existing = true;
+    crate::reuse::fill(
+        std::slice::from_ref(&spec),
+        &paths.shared_dir(),
+        local_roots,
+    );
     ctx.download(vec![spec]).await?;
     let index: AssetIndex = serde_json::from_slice(&std::fs::read(&idx_path)?)?;
     let objects = paths.assets_dir().join("objects");
@@ -313,6 +323,9 @@ pub struct InstallParams {
     pub instance_id: String,
     #[serde(default)]
     pub verify: bool,
+    /// Another launcher's folders to reuse game files from (instance imports).
+    #[serde(default)]
+    pub local_roots: Vec<PathBuf>,
 }
 
 pub async fn install_instance(
@@ -323,7 +336,7 @@ pub async fn install_instance(
     let inst = instance::get(&state.db, &p.instance_id)?;
     state.ensure_not_running(&inst.id)?;
     instance::set_install_state(&state.db, &inst.id, "installing", None)?;
-    let r = install_inner(&ctx, &state, &inst, p.verify).await;
+    let r = install_inner(&ctx, &state, &inst, p.verify, &p.local_roots).await;
     match &r {
         Ok(version_id) => {
             instance::set_install_state(&state.db, &inst.id, "ready", Some(version_id))?
@@ -348,10 +361,11 @@ async fn install_inner(
     state: &AppState,
     inst: &Instance,
     verify: bool,
+    local_roots: &[PathBuf],
 ) -> AppResult<String> {
     let paths = &state.paths;
     ctx.phase("获取版本信息");
-    let vanilla = ensure_vanilla_json(ctx, state, &inst.mc_version).await?;
+    let vanilla = ensure_vanilla_json(ctx, state, &inst.mc_version, local_roots).await?;
 
     // Java first: Forge/NeoForge processors need it.
     ctx.phase("检查 Java");
@@ -426,14 +440,18 @@ async fn install_inner(
     if let Some(prep) = &forge_prep {
         files.extend(prep.extra_files.clone());
     }
-    let (assets, index) = plan_assets(ctx, paths, &merged, verify).await?;
+    let (assets, index) = plan_assets(ctx, paths, &merged, verify, local_roots).await?;
     files.extend(assets);
+    if !local_roots.is_empty() {
+        ctx.phase("复用本地已有的游戏文件");
+        files = reuse_local(files, state, local_roots).await?;
+    }
     ctx.phase("下载游戏文件");
     ctx.download(files).await?;
 
     if let Some(prep) = &forge_prep {
         ctx.installing(format!("安装 {}", loaders::loader_display(&inst.loader)));
-        run_forge_processors(ctx, state, prep, &java, &inst.mc_version).await?;
+        run_forge_processors(ctx, state, prep, &java, &inst.mc_version, local_roots).await?;
     }
     ctx.installing("整理文件");
     link_version_jar(paths, &inst.mc_version, &version_id)?;
@@ -444,8 +462,41 @@ async fn install_inner(
     Ok(version_id)
 }
 
-/// After installation every classpath library must exist (including generated ones).
-pub fn verify_libraries_present(paths: &Paths, v: &VersionJson) -> AppResult<()> {
+/// Hard-link verified files from another launcher's folders into the shared store;
+/// the download engine then skips every file that is now present.
+async fn reuse_local(
+    mut files: Vec<FileSpec>,
+    state: &AppState,
+    roots: &[PathBuf],
+) -> AppResult<Vec<FileSpec>> {
+    let shared = state.paths.shared_dir();
+    // Some metadata (e.g. Fabric's loader/intermediary) lists no hash; a local copy
+    // is only reused once the 40-byte .sha1 published next to the artifact confirms it.
+    let client = state.client();
+    for f in files
+        .iter_mut()
+        .filter(|f| f.hash.is_none() && crate::reuse::has_source(f, &shared, roots))
+    {
+        if let Some(url) = f.urls.last() {
+            f.hash = fetch_sha1(&client, url)
+                .await
+                .map(crate::download::Hash::sha1);
+        }
+    }
+    let roots = roots.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let n = crate::reuse::fill(&files, &shared, &roots);
+        tracing::info!(
+            "reused {n} of {} game files from local launcher folders",
+            files.len()
+        );
+        files
+    })
+    .await
+    .map_err(|e| AppError::new("internal", "复用本地文件失败").with_detail(e))
+}
+
+fn missing_libraries(paths: &Paths, v: &VersionJson) -> Vec<String> {
     let env = Env::current();
     let mut missing = Vec::new();
     for lib in &v.libraries {
@@ -455,6 +506,12 @@ pub fn verify_libraries_present(paths: &Paths, v: &VersionJson) -> AppResult<()>
             }
         }
     }
+    missing
+}
+
+/// After installation every classpath library must exist (including generated ones).
+pub fn verify_libraries_present(paths: &Paths, v: &VersionJson) -> AppResult<()> {
+    let mut missing = missing_libraries(paths, v);
     if !paths.version_jar(&v.id).is_file() {
         missing.push(format!("{}.jar", v.id));
     }
@@ -660,6 +717,7 @@ pub async fn run_forge_processors(
     prep: &ForgePrep,
     java: &JavaInstall,
     mc: &str,
+    local_roots: &[PathBuf],
 ) -> AppResult<()> {
     if prep.profile.processors.is_empty() {
         return Ok(());
@@ -696,27 +754,53 @@ pub async fn run_forge_processors(
                     .unwrap_or(true)
             })
             .collect();
-        for (i, p) in procs.iter().enumerate() {
-            ctx.check()?;
-            ctx.installing(format!("运行安装处理器 {}/{}", i + 1, procs.len()));
-            let outputs: Vec<(PathBuf, String)> = p
-                .outputs
-                .iter()
-                .map(|(k, v)| {
-                    Ok((
-                        PathBuf::from(expand(k, &vars, &libs)?),
-                        expand(v, &vars, &libs)?.trim_matches('\'').to_lowercase(),
-                    ))
-                })
-                .collect::<AppResult<_>>()?;
-            if !outputs.is_empty()
-                && outputs.iter().all(|(f, sha)| {
+        let outputs: Vec<Vec<(PathBuf, String)>> = procs
+            .iter()
+            .map(|p| {
+                p.outputs
+                    .iter()
+                    .map(|(k, v)| {
+                        Ok((
+                            PathBuf::from(expand(k, &vars, &libs)?),
+                            expand(v, &vars, &libs)?.trim_matches('\'').to_lowercase(),
+                        ))
+                    })
+                    .collect::<AppResult<_>>()
+            })
+            .collect::<AppResult<_>>()?;
+        let done = |outs: &[(PathBuf, String)]| {
+            !outs.is_empty()
+                && outs.iter().all(|(f, sha)| {
                     f.is_file()
                         && crate::download::sha1_file(f)
                             .map(|h| &h == sha)
                             .unwrap_or(false)
                 })
-            {
+        };
+        if !local_roots.is_empty() {
+            // Outputs another launcher already generated (same hashes) need no rerun.
+            let reusable: Vec<FileSpec> = outputs
+                .iter()
+                .flatten()
+                .map(|(f, sha)| crate::reuse::sha1_spec(f.clone(), sha))
+                .collect();
+            crate::reuse::fill(&reusable, &paths.shared_dir(), local_roots);
+            // When every hashed output is in place and the loader's libraries all exist,
+            // the steps without declared outputs (e.g. downloading Mojang mappings) would
+            // only produce intermediates for those outputs: skip the whole chain.
+            let finished = outputs.iter().any(|o| !o.is_empty())
+                && outputs.iter().all(|o| o.is_empty() || done(o))
+                && resolve_version(paths, &prep.version_id)
+                    .is_ok_and(|v| missing_libraries(paths, &v).is_empty());
+            if finished {
+                return Ok(());
+            }
+        }
+        for (i, p) in procs.iter().enumerate() {
+            ctx.check()?;
+            ctx.installing(format!("运行安装处理器 {}/{}", i + 1, procs.len()));
+            let outputs = &outputs[i];
+            if done(outputs) {
                 continue; // already done (e.g. repair run)
             }
             let jar = libs.join(mojang::maven_path(&p.jar).ctx("处理器坐标无效")?);
@@ -736,7 +820,7 @@ pub async fn run_forge_processors(
                 args.push(expand(a, &vars, &libs)?);
             }
             run_java(ctx, &java.path, &args, &work).await?;
-            for (f, sha) in &outputs {
+            for (f, sha) in outputs {
                 let got = crate::download::sha1_file(f).map_err(|_| {
                     AppError::new("installer", "安装处理器未生成预期文件").with_detail(f.display())
                 })?;

@@ -370,6 +370,7 @@ pub async fn run_import_job(
         install::InstallParams {
             instance_id: iid,
             verify: false,
+            local_roots: vec![],
         },
     )
     .await?;

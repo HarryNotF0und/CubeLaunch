@@ -779,13 +779,15 @@ pub async fn import_launcher_instance(
     options: CopyOptions,
 ) -> AppResult<Instance> {
     let st = state.inner().clone();
+    let roots = crate::reuse::roots_for(Path::new(&candidate.game_dir));
     let inst = tokio::task::spawn_blocking({
         let st = st.clone();
         move || transfer::import_candidate(&st, &candidate, &options)
     })
     .await
     .map_err(|e| AppError::new("internal", "导入失败").with_detail(e))??;
-    crate::commands::submit_install(&st, &inst, false)?;
+    // Game jar, libraries and assets the other launcher already has are reused, not downloaded.
+    crate::commands::submit_install_reusing(&st, &inst, false, &roots)?;
     st.emit("instances://changed", &inst.id);
     Ok(inst)
 }
