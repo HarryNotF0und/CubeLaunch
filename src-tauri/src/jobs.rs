@@ -11,7 +11,7 @@ use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -92,6 +92,11 @@ pub struct Job {
     speed: Mutex<(u64, f64)>,
     /// Set once the runner holds a job slot (distinguishes queued from running).
     started: AtomicBool,
+    /// The job slot while running. Released when a running job is paused and
+    /// re-acquired before it continues, so paused jobs never block other tasks.
+    permit: Mutex<Option<OwnedSemaphorePermit>>,
+    /// A resume is waiting for a free slot.
+    resuming: AtomicBool,
     created_at: i64,
     updated_at: Mutex<i64>,
 }
@@ -189,7 +194,7 @@ pub struct JobManager {
     jobs: Mutex<Vec<Arc<Job>>>,
     engine: Arc<Engine>,
     db: Arc<Db>,
-    slots: Semaphore,
+    slots: Arc<Semaphore>,
     factory: OnceLock<Factory>,
     sink: OnceLock<Sink>,
     dirty: AtomicBool,
@@ -204,7 +209,7 @@ impl JobManager {
             jobs: Mutex::new(Vec::new()),
             engine,
             db,
-            slots: Semaphore::new(MAX_PARALLEL_JOBS),
+            slots: Arc::new(Semaphore::new(MAX_PARALLEL_JOBS)),
             factory: OnceLock::new(),
             sink: OnceLock::new(),
             dirty: AtomicBool::new(false),
@@ -385,6 +390,8 @@ impl JobManager {
             pause_tx,
             speed: Mutex::new((0, 0.0)),
             started: AtomicBool::new(false),
+            permit: Mutex::new(None),
+            resuming: AtomicBool::new(false),
             created_at,
             updated_at: Mutex::new(created_at),
         })
@@ -421,7 +428,7 @@ impl JobManager {
                     return;
                 }
                 let p = tokio::select! {
-                    p = me.slots.acquire() => p.ok(),
+                    p = me.slots.clone().acquire_owned() => p.ok(),
                     _ = ctl.cancel.cancelled() => None,
                 };
                 let Some(p) = p else {
@@ -433,6 +440,7 @@ impl JobManager {
                 }
                 drop(p); // paused while waiting: give the slot back
             };
+            *job.permit.lock().unwrap_or_else(|e| e.into_inner()) = Some(permit);
             job.started.store(true, Ordering::Relaxed);
             me.set_state(&job, JobState::Downloading, None);
             let ctx = Arc::new(JobCtx {
@@ -441,7 +449,7 @@ impl JobManager {
                 mgr: me.clone(),
             });
             let r = runner(ctx).await;
-            drop(permit);
+            job.permit.lock().unwrap_or_else(|e| e.into_inner()).take();
             match r {
                 Ok(()) => {
                     *job.phase.lock().unwrap_or_else(|e| e.into_inner()) = String::new();
@@ -462,6 +470,8 @@ impl JobManager {
             .ok_or_else(|| AppError::not_found("任务不存在"))?;
         if matches!(job.state(), JobState::Queued | JobState::Downloading) {
             job.pause_tx.send_replace(true);
+            // free the slot for other tasks while this one is paused
+            job.permit.lock().unwrap_or_else(|e| e.into_inner()).take();
             self.set_state(&job, JobState::Paused, None);
             Ok(())
         } else {
@@ -477,13 +487,15 @@ impl JobManager {
             JobState::Paused => {
                 // A job restored after restart has no running task yet.
                 if *job.pause_tx.borrow() {
-                    job.pause_tx.send_replace(false);
-                    let next = if job.started.load(Ordering::Relaxed) {
-                        JobState::Downloading
-                    } else {
-                        JobState::Queued
-                    };
-                    self.set_state(&job, next, None);
+                    if !job.started.load(Ordering::Relaxed) {
+                        // still queued: the run loop acquires the slot itself
+                        job.pause_tx.send_replace(false);
+                        self.set_state(&job, JobState::Queued, None);
+                    } else if !job.resuming.swap(true, Ordering::SeqCst) {
+                        // started: get a slot back before the runner may continue
+                        self.set_state(&job, JobState::Queued, None);
+                        self.reacquire_and_unpause(job);
+                    }
                 } else {
                     let runner = self.build_runner(&job.kind, &job.params)?;
                     self.set_state(&job, JobState::Queued, None);
@@ -493,6 +505,26 @@ impl JobManager {
             }
             _ => Err(AppError::invalid("任务未处于暂停状态")),
         }
+    }
+
+    fn reacquire_and_unpause(self: &Arc<Self>, job: Arc<Job>) {
+        let me = self.clone();
+        tokio::spawn(async move {
+            let cancel = job.control().cancel;
+            let permit = tokio::select! {
+                p = me.slots.clone().acquire_owned() => p.ok(),
+                _ = cancel.cancelled() => None,
+            };
+            job.resuming.store(false, Ordering::SeqCst);
+            let Some(permit) = permit else { return };
+            // paused or cancelled again while waiting: give the slot back
+            if job.state() != JobState::Queued || cancel.is_cancelled() {
+                return;
+            }
+            *job.permit.lock().unwrap_or_else(|e| e.into_inner()) = Some(permit);
+            job.pause_tx.send_replace(false);
+            me.set_state(&job, JobState::Downloading, None);
+        });
     }
 
     pub fn cancel(&self, id: &str) -> AppResult<()> {
@@ -716,6 +748,53 @@ mod tests {
         for id in [&blockers[2], &paused] {
             m.cancel(id).unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn paused_running_job_frees_its_slot_and_resume_waits_for_one() {
+        let m = mgr();
+        let blockers: Vec<String> = (0..MAX_PARALLEL_JOBS)
+            .map(|i| {
+                m.submit("block", "b", None, serde_json::json!({ "r": i }))
+                    .unwrap()
+            })
+            .collect();
+        for b in &blockers {
+            wait_state(&m, b, JobState::Downloading).await;
+        }
+        // pausing a running job frees its slot for other work
+        m.pause(&blockers[0]).unwrap();
+        let next = m
+            .submit("noop", "n", None, serde_json::json!({ "r": "n" }))
+            .unwrap();
+        assert_eq!(wait_done(&m, &next).await, JobState::Done);
+        // all slots busy again: resume must wait (queued) instead of exceeding the limit
+        let filler = m
+            .submit("block", "f", None, serde_json::json!({ "r": "f" }))
+            .unwrap();
+        wait_state(&m, &filler, JobState::Downloading).await;
+        m.resume(&blockers[0]).unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(m.get(&blockers[0]).unwrap().state(), JobState::Queued);
+        assert!(
+            *m.get(&blockers[0]).unwrap().pause_tx.borrow(),
+            "runner stays paused without a slot"
+        );
+        m.cancel(&filler).unwrap();
+        wait_state(&m, &blockers[0], JobState::Downloading).await;
+        assert!(!*m.get(&blockers[0]).unwrap().pause_tx.borrow());
+        assert_eq!(m.slots.available_permits(), 0);
+        for b in &blockers {
+            m.cancel(b).unwrap();
+        }
+        for b in &blockers {
+            wait_done(&m, b).await;
+        }
+        assert_eq!(
+            m.slots.available_permits(),
+            MAX_PARALLEL_JOBS,
+            "all slots returned"
+        );
     }
 
     #[tokio::test]

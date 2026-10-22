@@ -237,6 +237,7 @@ pub async fn delete_instance(state: S<'_>, id: String) -> AppResult<()> {
             let _guard = state.begin_instance_operation(&id)?;
             state.ensure_no_active_job(&id)?;
             instance::delete(&state.db, &state.paths, &id)?;
+            crate::launch::clear_logs(&id);
             state.emit("instances://changed", &id);
             Ok(())
         })

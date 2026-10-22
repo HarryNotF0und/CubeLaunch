@@ -244,12 +244,13 @@ cd src-tauri && cargo run --features cli --bin cubelaunch-cli -- <list|create|re
 - 前端分包：`InstanceDetail`、`Discover`、`Downloads`、`Accounts`、`Settings` 改为 `React.lazy` 懒加载（`Suspense` 显示加载指示）。启动主包从 572.6 kB（gzip 174.9 kB）降为 487.9 kB（gzip 152.4 kB），Vite 的 500 kB 告警消失。`isActiveJob` 放在 `src/lib/store.ts`。
 
 ### 验证
-- `cargo test --lib`：119 通过、0 失败、2 忽略。新增：`paused_queued_job_does_not_hold_a_slot`（同时覆盖“排队即暂停再继续”不会重复运行）、`idle_paused_jobs_do_not_trigger_periodic_emits`。
+- `cargo test --lib`：119 通过、0 失败、2 忽略（后续补充修复后为 121，见本节末尾）。新增：`paused_queued_job_does_not_hold_a_slot`（同时覆盖“排队即暂停再继续”不会重复运行）、`idle_paused_jobs_do_not_trigger_periodic_emits`。
 - `pnpm check`（tsc、eslint、vitest 4 个）通过；`vite build` 无分包告警；`cargo clippy --lib --tests` 无错误，风格提示数量不变；已 `cargo fmt`。
 - 真实界面冒烟（`pnpm tauri dev` + CDP，开发数据目录，无网络下载）：依次进入实例库、发现、下载任务、账户、设置、主页和实例详情，懒加载页面均正常渲染。
 - 未做：本轮未重跑游戏启动、安装包安装/卸载与性能数值测量；更换加载器失败路径只有代码与状态推理，未在真实安装失败下实测（新增的 `set_version_state` 为简单 SQL 更新）。
 
-### 审查中注意到但未修改
-- 正在下载中被暂停的任务仍占用任务槽，直到继续或取消（运行中的 runner 不能安全地中途让出槽位）。
-- 游戏日志的内存缓冲按实例保存在全局表中，删除实例后不清理（每实例最多 5000 行）。
-- Modrinth 经 MCIM 镜像时，若镜像返回的图标地址改写为镜像域名，当前 CSP 的 `img-src` 未包含 `mod.mcimirror.top`；未确认 MCIM 是否改写，因此没有改动 CSP。
+### 后续补充修复（同日，用户要求处理审查遗留项）
+- **运行中任务暂停时释放任务槽**：任务槽许可（`OwnedSemaphorePermit`）保存在 `Job.permit`。暂停已开始的任务时释放许可，其他任务可立即使用；继续时先显示“等待中”，由 `reacquire_and_unpause` 重新取得空闲槽位后才解除暂停，因此始终不超过 `MAX_PARALLEL_JOBS`。等待槽位期间再次暂停或取消会归还刚取得的许可；`resuming` 标记防止重复点击继续产生多个等待协程。残留边界：任务在两个下载步骤之间的非下载工作（如读取 jar）不检查暂停，若此时被暂停，会在无槽位的情况下把这段工作做完，然后在下一次下载处等待。
+- **删除实例时清理日志缓冲**：`launch::clear_logs` 在 `delete_instance` 成功后移除该实例的内存日志（每实例最多 5000 行）。
+- **CSP 允许 MCIM 图片**：`img-src` 增加 `https://mod.mcimirror.top`，镜像若返回自身域名的图标/图库地址也能显示。是否会出现这种地址尚未实测（测试时 MCIM 返回 503）。
+- 新增测试：`paused_running_job_frees_its_slot_and_resume_waits_for_one`（暂停释放槽位、继续时排队等待、最终全部槽位归还）、`clear_logs_drops_the_buffer`。`cargo test --lib` 现为 121 通过、0 失败、2 忽略；`pnpm check`、`cargo clippy --lib --tests` 无错误。

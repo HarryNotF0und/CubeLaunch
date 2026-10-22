@@ -41,6 +41,14 @@ pub fn get_logs(instance_id: &str) -> Vec<LogLine> {
         .unwrap_or_default()
 }
 
+/// Drop the in-memory log buffer of an instance (e.g. after it is deleted).
+pub fn clear_logs(instance_id: &str) {
+    logs()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(instance_id);
+}
+
 fn push_logs(instance_id: &str, lines: &[LogLine]) {
     let mut map = logs().lock().unwrap_or_else(|e| e.into_inner());
     let d = map.entry(instance_id.to_string()).or_default();
@@ -619,6 +627,21 @@ mod tests {
         assert_eq!(out[0].level, "WARN");
         assert_eq!(out[0].text, "[Render thread/WARN] Setting user: Steve");
         assert!(out[2].text.contains("at a.b"));
+    }
+
+    #[test]
+    fn clear_logs_drops_the_buffer() {
+        push_logs(
+            "deleted-instance",
+            &[LogLine {
+                level: "INFO".into(),
+                text: "x".into(),
+            }],
+        );
+        assert_eq!(get_logs("deleted-instance").len(), 1);
+        clear_logs("deleted-instance");
+        assert!(get_logs("deleted-instance").is_empty());
+        assert!(!logs().lock().unwrap().contains_key("deleted-instance"));
     }
 
     #[test]
