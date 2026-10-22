@@ -254,3 +254,27 @@ cd src-tauri && cargo run --features cli --bin cubelaunch-cli -- <list|create|re
 - **删除实例时清理日志缓冲**：`launch::clear_logs` 在 `delete_instance` 成功后移除该实例的内存日志（每实例最多 5000 行）。
 - **CSP 允许 MCIM 图片**：`img-src` 增加 `https://mod.mcimirror.top`，镜像若返回自身域名的图标/图库地址也能显示。是否会出现这种地址尚未实测（测试时 MCIM 返回 503）。
 - 新增测试：`paused_running_job_frees_its_slot_and_resume_waits_for_one`（暂停释放槽位、继续时排队等待、最终全部槽位归还）、`clear_logs_drops_the_buffer`。`cargo test --lib` 现为 121 通过、0 失败、2 忽略；`pnpm check`、`cargo clippy --lib --tests` 无错误。
+
+## 17. 2026-10-22 点击“安装”崩溃修复与全页面 UI 检查
+
+### 崩溃根因与修复
+- **现象**：点击“安装/修复/创建并安装”等会排队任务的按钮后界面卡住，随后整个程序退出。
+- **根因**：Tauri 的同步命令（`#[tauri::command] fn`）在主线程执行，主线程没有 Tokio 运行时上下文；`jobs.rs` 中提交任务时调用 `tokio::spawn`，触发 `there is no reactor running` panic。release 配置 `panic = "abort"`，因此直接崩溃（开发版日志可见 `panic in a function that cannot unwind`）。
+- **修复**：新增 `src-tauri/src/rt.rs::spawn`：当前线程有运行时则用 `tokio::spawn`，否则用 `tauri::async_runtime::spawn`。`jobs.rs` 的三处 spawn 与 `msa_login_start` 都改用它。另把会排队任务或做磁盘/网络 I/O 的同步命令改为 `#[tauri::command(async)]`（create_instance、repair_instance、job_action、install_java、install_content、import_modpack、rollback_content、日志/存档/备份/截图列表等），不再阻塞 UI 线程。新增测试 `spawns_from_a_thread_without_a_runtime`。
+- **实测**：开发版真实界面“新建实例 → 创建并安装”完成（3961/3961 文件），日志无 panic。
+
+### UI 修复（暗色、浅色、900×600 小窗口逐页检查）
+- 开关（Switch）：原生按钮内边距导致圆点溢出轨道；新增禁用样式。
+- 启动参数文本框宽度占满；内容列表（模组/光影/资源包）高度随条目数变化，不再出现大块空白。
+- “从未”统一为“从未游玩”；主页与实例详情改为“上次游玩 X / 从未游玩”。
+- 实例卡片状态行固定高度，各卡片按钮对齐。
+- 分段按钮选中态更明显（强调色背景、边框、加粗）。
+- 发现页：目标为原版实例且浏览模组时，不再显示红色加载错误；改为不过滤版本列表、显示“原版实例无法加载模组”提示，安装按钮禁用并说明原因，隐藏“显示不兼容版本”。
+- 版本选择：搜索结果中完全匹配的版本排第一（搜 1.21.1 不再先列出 1.21.11 / 1.21.10）。
+- 检查过的页面：主页、实例库（网格/列表）、实例详情全部标签、发现（详情/版本/安装计划弹窗）、下载任务、账户与离线账户弹窗、设置全部分区，以及重命名/复制/导出/删除/导入（两个标签）弹窗。
+
+### 其他
+- 适配 rustc 1.99 新增的 clippy 规则（`sort_by_key`、文档缩进、`as_chunks`、复杂类型别名等）；`cargo clippy --all-targets -- -D warnings` 现在零警告。
+- 验证：`cargo test --lib` 122 通过、0 失败、2 忽略；`pnpm check` 通过；`cargo fmt --check` 通过。
+- 测试遗留：开发数据目录（`.dev-data/测试 数据`）中的“UI 安装测试”“UI 安装测试 2”未能删除：各实例的 `minecraft` 目录被外部进程占用（关闭 CubeLaunch 后仍无法重命名，ACL 正常，疑似本机安全软件），应用正确提示“无法删除实例目录，可能有文件正被其他程序占用”。重启后可再删除；不影响代码。
+- 未做：本轮没有重跑游戏启动、正版登录与安装包安装/卸载。

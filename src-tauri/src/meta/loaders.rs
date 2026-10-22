@@ -1,9 +1,9 @@
 //! Loader version metadata from the loaders' own official endpoints:
 //! * Fabric:   https://meta.fabricmc.net/v2/...
 //! * Forge:    https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml
-//!             + promotions_slim.json (recommended / latest markers)
+//!   + promotions_slim.json (recommended / latest markers)
 //! * NeoForge: https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge
-//!             (1.20.1 builds live under net/neoforged/forge)
+//!   (1.20.1 builds live under net/neoforged/forge)
 //!
 //! Compatibility between a Minecraft version and a loader version is decided from
 //! these lists, never assumed.

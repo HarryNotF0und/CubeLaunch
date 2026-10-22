@@ -59,7 +59,7 @@ export function HomePage() {
               <span>{loaderName[current.loader]}{current.loaderVersion ? ` ${current.loaderVersion}` : ""}</span>
               {current.optifine && <span className="badge">OptiFine</span>}
               <span>·</span>
-              <span>上次游玩 {relativeTime(current.lastPlayed)}</span>
+              <span>{current.lastPlayed ? `上次游玩 ${relativeTime(current.lastPlayed)}` : "从未游玩"}</span>
             </div>
             <div className="row" style={{ marginTop: 14 }}>
               <LaunchButton inst={current} size="lg" />

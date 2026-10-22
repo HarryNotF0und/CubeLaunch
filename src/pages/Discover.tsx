@@ -151,15 +151,19 @@ function ProjectDetail({ hit, onBack }: { hit: SearchHit; onBack: () => void }) 
   const [tab, setTab] = useState<"about" | "versions">("about");
   const project = useQuery({ queryKey: ["project", hit.source, hit.id], queryFn: () => api.contentProject(hit.source, hit.id) });
   const isPack = hit.kind === "modpack";
+  // Mods need a loader: for a vanilla target show all versions plus a notice
+  // instead of requesting an instance-filtered list that can only fail.
+  const noLoader = !!inst && hit.kind === "mod" && inst.loader === "vanilla";
+  const unfiltered = showAll || isPack || !inst || noLoader;
   const versions = useQuery({
-    queryKey: ["versions", hit.source, hit.id, isPack ? null : inst?.id, showAll || isPack],
-    queryFn: () => api.contentVersions(hit.source, hit.id, hit.kind, isPack ? null : inst?.id ?? null, showAll || isPack || !inst),
+    queryKey: ["versions", hit.source, hit.id, isPack ? null : inst?.id, unfiltered],
+    queryFn: () => api.contentVersions(hit.source, hit.id, hit.kind, isPack ? null : inst?.id ?? null, unfiltered),
     retry: false,
   });
   const { run, busy } = useAction();
   const navigate = useApp((s) => s.navigate);
   const p = project.data;
-  const compatible = !!inst && !showAll && !isPack;
+  const compatible = !!inst && !showAll && !isPack && !noLoader;
   const noCompatible = compatible && versions.data && versions.data.length === 0;
 
   async function installPack(versionId: string) {
@@ -183,13 +187,20 @@ function ProjectDetail({ hit, onBack }: { hit: SearchHit; onBack: () => void }) 
             <Button variant="primary" busy={busy} disabledReason={hit.source !== "modrinth" ? "CurseForge 整合包请下载后通过“导入”安装" : !versions.data?.length ? "没有可用版本" : null}
               onClick={() => installPack(versions.data![0].id)}>安装为新实例</Button>
           ) : (
-            <Button variant="primary" disabledReason={!inst ? "请先选择安装目标实例" : noCompatible ? "没有与该实例兼容的版本" : hit.clientSide === "unsupported" ? "仅服务端内容，不适用于客户端" : null} onClick={() => setPlan({ versionId: null })}>
+            <Button variant="primary" disabledReason={!inst ? "请先选择安装目标实例" : noLoader ? "原版实例无法安装模组" : noCompatible ? "没有与该实例兼容的版本" : hit.clientSide === "unsupported" ? "仅服务端内容，不适用于客户端" : null} onClick={() => setPlan({ versionId: null })}>
               安装最新兼容版本
             </Button>
           )}
           {p?.pageUrl && <ExtLink href={p.pageUrl} className="btn btn-ghost"><ExternalLink size={14} /> 官网页面</ExtLink>}
         </div>
         {inst && !isPack && <p className="hint" style={{ marginTop: 8 }}>目标：{inst.name}（{inst.mcVersion} · {loaderName[inst.loader]}）</p>}
+        {noLoader && (
+          <div style={{ marginTop: 8 }}>
+            <Notice kind="info" title="原版实例无法加载模组">
+              请在右上角选择一个 Fabric / Forge / NeoForge 实例，或在该实例的“概览”中更换加载器后再安装。
+            </Notice>
+          </div>
+        )}
         {noCompatible && <div style={{ marginTop: 8 }}><Notice kind="warn" title="没有兼容版本">该项目没有声明支持 {inst!.mcVersion}{hit.kind === "mod" ? ` / ${loaderName[inst!.loader]}` : ""} 的版本，不会自动安装其他版本。</Notice></div>}
       </div>
       <div className="tabs-list" style={{ padding: "0 16px", marginBottom: 0 }}>
@@ -215,7 +226,7 @@ function ProjectDetail({ hit, onBack }: { hit: SearchHit; onBack: () => void }) 
           )
         ) : (
           <div className="col" style={{ gap: 8 }}>
-            {inst && !isPack && <label className="check small"><Switch checked={showAll} onChange={setShowAll} label="显示所有版本" /> 显示不兼容的版本（不推荐）</label>}
+            {inst && !isPack && !noLoader && <label className="check small"><Switch checked={showAll} onChange={setShowAll} label="显示所有版本" /> 显示不兼容的版本（不推荐）</label>}
             {versions.isLoading ? <Spinner /> : versions.error ? <ErrorState error={versions.error} onRetry={() => versions.refetch()} /> : (versions.data ?? []).length === 0 ? <Empty title="没有可用版本" /> : (
               <div className="list">
                 {versions.data!.slice(0, 60).map((v) => {
@@ -229,7 +240,7 @@ function ProjectDetail({ hit, onBack }: { hit: SearchHit; onBack: () => void }) 
                       {isPack ? (
                         <Button size="sm" busy={busy} disabledReason={hit.source !== "modrinth" ? "请下载后导入" : null} onClick={() => installPack(v.id)}>安装</Button>
                       ) : (
-                        <Button size="sm" disabledReason={!inst ? "请先选择实例" : f && !f.url ? "作者禁止第三方下载" : null} onClick={() => setPlan({ versionId: v.id })}>安装</Button>
+                        <Button size="sm" disabledReason={!inst ? "请先选择实例" : noLoader ? "原版实例无法安装模组" : f && !f.url ? "作者禁止第三方下载" : null} onClick={() => setPlan({ versionId: v.id })}>安装</Button>
                       )}
                     </div>
                   );

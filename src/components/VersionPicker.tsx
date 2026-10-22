@@ -25,10 +25,13 @@ export function VersionPicker({ value, onChange }: { value: string; onChange: (v
   const list: VersionEntry[] = useMemo(() => {
     const all = q.data?.versions ?? [];
     const s = search.trim().toLowerCase();
-    return all.filter((v) => {
+    const matches = all.filter((v) => {
       const k = v.kind === "old_beta" || v.kind === "old_alpha" ? "old" : v.kind;
       return k === kind && (!s || v.id.toLowerCase().includes(s));
     });
+    // An exact match goes first: "1.21.1" must not be listed below 1.21.11 / 1.21.10.
+    const exact = matches.findIndex((v) => v.id.toLowerCase() === s);
+    return exact > 0 ? [matches[exact], ...matches.slice(0, exact), ...matches.slice(exact + 1)] : matches;
   }, [q.data, search, kind]);
   const virt = useVirtualizer({ count: list.length, getScrollElement: () => parent.current, estimateSize: () => 36, overscan: 8 });
 

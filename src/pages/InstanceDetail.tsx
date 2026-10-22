@@ -56,7 +56,7 @@ export function InstanceDetail({ id, tab = "overview" }: { id: string; tab?: str
             {inst.optifine && <span className="badge">OptiFine {inst.optifine}</span>}
             {inst.group && <span className="badge">{inst.group}</span>}
             {isRunning && <span className="badge accent">运行中</span>}
-            <span>·</span><span>游玩 {formatPlayTime(inst.playTimeSecs)}</span><span>·</span><span>上次 {relativeTime(inst.lastPlayed)}</span>
+            <span>·</span><span>游玩 {formatPlayTime(inst.playTimeSecs)}</span><span>·</span><span>{inst.lastPlayed ? `上次游玩 ${relativeTime(inst.lastPlayed)}` : "从未游玩"}</span>
           </div>
           {job && (
             <div style={{ marginTop: 8, maxWidth: 420 }}>

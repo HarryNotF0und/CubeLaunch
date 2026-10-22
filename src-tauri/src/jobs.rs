@@ -14,6 +14,19 @@ use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 
+/// A persisted job row: id, kind, title, params, state, error, instance_id, created_at, updated_at.
+type JobRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    i64,
+    i64,
+);
+
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum JobState {
@@ -224,7 +237,7 @@ impl JobManager {
     pub fn start_emitter(self: &Arc<Self>, sink: Sink) {
         let _ = self.sink.set(sink);
         let me = Arc::downgrade(self);
-        tokio::spawn(async move {
+        crate::rt::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(400));
             loop {
                 tick.tick().await;
@@ -418,7 +431,7 @@ impl JobManager {
 
     fn run(self: &Arc<Self>, job: Arc<Job>, runner: Runner) {
         let me = self.clone();
-        tokio::spawn(async move {
+        crate::rt::spawn(async move {
             let ctl = job.control();
             // Wait for a job slot. A job paused while queued must not hold a slot,
             // otherwise a few paused jobs block every other task.
@@ -509,7 +522,7 @@ impl JobManager {
 
     fn reacquire_and_unpause(self: &Arc<Self>, job: Arc<Job>) {
         let me = self.clone();
-        tokio::spawn(async move {
+        crate::rt::spawn(async move {
             let cancel = job.control().cancel;
             let permit = tokio::select! {
                 p = me.slots.clone().acquire_owned() => p.ok(),
@@ -587,17 +600,7 @@ impl JobManager {
     /// Load persisted jobs after startup. Jobs that were running when the app quit
     /// come back as paused so the user can resume them (part files are kept).
     pub fn restore(&self) -> AppResult<()> {
-        let rows: Vec<(
-            String,
-            String,
-            String,
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            i64,
-            i64,
-        )> = {
+        let rows: Vec<JobRow> = {
             let conn = self.db.conn();
             let mut st = conn.prepare(
                 "SELECT id,kind,title,params,state,error,instance_id,created_at,updated_at FROM jobs ORDER BY created_at DESC LIMIT ?1",

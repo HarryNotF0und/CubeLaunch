@@ -93,7 +93,7 @@ export function InstancesPage() {
                 </div>
               </div>
               <div className="meta row">
-                {running[i.id] ? <span className="badge accent">运行中</span> : stateLabel[i.installState] ? <span className={`badge ${i.installState === "broken" ? "danger" : "warn"}`}>{stateLabel[i.installState]}</span> : <span>{relativeTime(i.lastPlayed)}</span>}
+                {running[i.id] ? <span className="badge accent">运行中</span> : stateLabel[i.installState] ? <span className={`badge ${i.installState === "broken" ? "danger" : "warn"}`}>{stateLabel[i.installState]}</span> : <span>{i.lastPlayed ? relativeTime(i.lastPlayed) : "从未游玩"}</span>}
                 {i.group && <span className="badge">{i.group}</span>}
               </div>
               <div className="actions" onClick={(e) => e.stopPropagation()}>
@@ -114,7 +114,7 @@ export function InstancesPage() {
               </div>
               <span className="small subtle" style={{ width: 150 }}>{i.mcVersion} · {loaderName[i.loader]}</span>
               <span className="small muted" style={{ width: 90 }}>{formatPlayTime(i.playTimeSecs)}</span>
-              <span className="small muted" style={{ width: 80 }}>{running[i.id] ? "运行中" : stateLabel[i.installState] || relativeTime(i.lastPlayed)}</span>
+              <span className="small muted" style={{ width: 80 }}>{running[i.id] ? "运行中" : stateLabel[i.installState] || (i.lastPlayed ? relativeTime(i.lastPlayed) : "从未游玩")}</span>
               <div className="row" onClick={(e) => e.stopPropagation()}>
                 <LaunchButton inst={i} size="sm" />
                 <InstanceMenu inst={i} />

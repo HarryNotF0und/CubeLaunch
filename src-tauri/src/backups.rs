@@ -52,7 +52,7 @@ pub fn list_worlds(paths: &Paths, inst: &Instance) -> AppResult<Vec<World>> {
             });
         }
     }
-    out.sort_by(|a, b| b.last_modified.cmp(&a.last_modified));
+    out.sort_by_key(|b| std::cmp::Reverse(b.last_modified));
     Ok(out)
 }
 

@@ -111,7 +111,7 @@ export function ContentTab({ inst, kind }: { inst: Instance; kind: "mod" | "shad
               </Button>
             </div>
           )}
-          <div ref={parent} className="list" style={{ maxHeight: "calc(100vh - 330px)", minHeight: 200, overflow: "auto" }}>
+          <div ref={parent} className="list" style={{ height: Math.max(list.length, 1) * 56 + 2, maxHeight: "calc(100vh - 330px)", minHeight: 58, overflow: "auto" }}>
             {list.length === 0 ? <div className="empty small">没有匹配的项目</div> : (
               <div style={{ height: virt.getTotalSize(), position: "relative" }}>
                 {virt.getVirtualItems().map((v) => {

@@ -343,8 +343,10 @@ mod tests {
     #[test]
     fn settings_persist_with_unknown_fields() {
         let db = Db::open_in_memory().unwrap();
-        let mut s = GlobalSettings::default();
-        s.theme = "dark".into();
+        let s = GlobalSettings {
+            theme: "dark".into(),
+            ..Default::default()
+        };
         save(&db, &s).unwrap();
         assert_eq!(load(&db).unwrap().theme, "dark");
         // older/newer json with missing + extra fields still loads

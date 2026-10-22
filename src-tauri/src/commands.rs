@@ -146,7 +146,7 @@ pub fn submit_install(state: &Arc<AppState>, inst: &Instance, verify: bool) -> A
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_instance(state: S, data: NewInstance) -> AppResult<Instance> {
     let inst = instance::create(&state.db, &state.paths, &data)?;
     submit_install(&state, &inst, false)?;
@@ -193,7 +193,7 @@ pub async fn set_instance_icon(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn instance_icon_data(state: S, id: String) -> AppResult<Option<String>> {
     use base64::Engine;
     let inst = instance::get(&state.db, &id)?;
@@ -258,7 +258,7 @@ pub fn instance_path(state: S, id: String, sub: Option<String>) -> AppResult<Str
     Ok(p.to_string_lossy().into())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn repair_instance(state: S, id: String) -> AppResult<String> {
     let inst = instance::get(&state.db, &id)?;
     state.ensure_not_running(&id)?;
@@ -326,7 +326,7 @@ pub fn list_jobs(state: S) -> Vec<JobSnapshot> {
     state.jobs.snapshots()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn job_action(state: S, id: String, action: String) -> AppResult<Option<String>> {
     match action.as_str() {
         "pause" => state.jobs.pause(&id).map(|_| None),
@@ -358,7 +358,7 @@ pub async fn probe_java(path: String) -> AppResult<JavaInstall> {
         .ok_or_else(|| AppError::invalid("该路径不是可用的 Java 可执行文件"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn install_java(state: S, major: u32) -> AppResult<String> {
     let comp = install::component_for_major(major);
     state.jobs.submit(
@@ -369,7 +369,7 @@ pub fn install_java(state: S, major: u32) -> AppResult<String> {
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn memory_info(state: S, instance_id: Option<String>) -> AppResult<java::MemoryInfo> {
     let (total, avail) = java::system_memory();
     let (modded, mods) = match instance_id {
@@ -400,7 +400,7 @@ pub fn list_accounts(state: S) -> AppResult<Vec<Account>> {
     auth::list(&state.db)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn add_offline_account(state: S, name: String) -> AppResult<Account> {
     auth::add_offline(&state.db, name.trim())
 }
@@ -410,7 +410,7 @@ pub fn set_active_account(state: S, id: String) -> AppResult<()> {
     auth::set_active(&state.db, &id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_account(state: S, id: String) -> AppResult<()> {
     auth::remove(&state.db, &id)
 }
@@ -441,7 +441,7 @@ pub async fn msa_login_start(state: S<'_>) -> AppResult<auth::DeviceCode> {
         old.cancel();
     }
     let dc2 = dc.clone();
-    tokio::spawn(async move {
+    crate::rt::spawn(async move {
         let client = st.client();
         let r = async {
             let (access, refresh) = auth::poll_device_code(&client, &cid, &dc2, &token).await?;
@@ -545,7 +545,7 @@ pub struct LogFile {
     pub modified: i64,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_log_files(state: S, id: String) -> AppResult<Vec<LogFile>> {
     let inst = instance::get(&state.db, &id)?;
     let game = state.paths.game_dir(&inst.dir_name);
@@ -571,11 +571,11 @@ pub fn list_log_files(state: S, id: String) -> AppResult<Vec<LogFile>> {
             }
         }
     }
-    out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    out.sort_by_key(|e| std::cmp::Reverse(e.modified));
     Ok(out)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_log_file(state: S, id: String, rel_path: String) -> AppResult<String> {
     let inst = instance::get(&state.db, &id)?;
     let game = state.paths.game_dir(&inst.dir_name);
@@ -604,7 +604,7 @@ pub fn analyze_log(text: String) -> Vec<launch::crash::Finding> {
 }
 
 /// Export a redacted diagnostics bundle (logs + crash reports + summary).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_diagnostics(state: S, id: String, dest: String) -> AppResult<String> {
     use std::io::Write;
     let inst = instance::get(&state.db, &id)?;
@@ -639,12 +639,12 @@ pub fn export_diagnostics(state: S, id: String, dest: String) -> AppResult<Strin
 
 // ------------------------------------------------------------------ worlds / backups
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_worlds(state: S, id: String) -> AppResult<Vec<backups::World>> {
     backups::list_worlds(&state.paths, &instance::get(&state.db, &id)?)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_backups(state: S, id: String) -> AppResult<Vec<backups::Backup>> {
     backups::list_backups(&state.paths, &instance::get(&state.db, &id)?)
 }
@@ -673,7 +673,7 @@ pub async fn restore_backup(state: S<'_>, id: String, file: String) -> AppResult
     .map_err(|e| AppError::new("internal", "恢复失败").with_detail(e))?
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_backup(state: S, id: String, file: String) -> AppResult<()> {
     backups::delete_backup(&state.paths, &instance::get(&state.db, &id)?, &file)
 }
@@ -754,7 +754,7 @@ pub struct Screenshot {
     pub modified: i64,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_screenshots(state: S, id: String) -> AppResult<Vec<Screenshot>> {
     let inst = instance::get(&state.db, &id)?;
     let dir = state.paths.game_dir(&inst.dir_name).join("screenshots");
@@ -780,11 +780,11 @@ pub fn list_screenshots(state: S, id: String) -> AppResult<Vec<Screenshot>> {
             });
         }
     }
-    out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    out.sort_by_key(|e| std::cmp::Reverse(e.modified));
     Ok(out)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_screenshot(state: S, id: String, name: String) -> AppResult<()> {
     let inst = instance::get(&state.db, &id)?;
     if name.contains('/') || name.contains('\\') {

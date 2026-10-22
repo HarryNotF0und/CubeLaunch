@@ -763,8 +763,10 @@ pub mod tests {
     }
 
     pub fn engine() -> Engine {
-        let mut dl = DownloadSettings::default();
-        dl.retries = 2;
+        let dl = DownloadSettings {
+            retries: 2,
+            ..Default::default()
+        };
         Engine::new(
             dl,
             &ProxySettings {

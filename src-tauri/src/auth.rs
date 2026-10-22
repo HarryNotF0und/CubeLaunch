@@ -675,6 +675,6 @@ mod tests {
             jwt_claim(&format!("h.{p}.s"), "xuid").as_deref(),
             Some("2535")
         );
-        assert_eq!(xsts_error_message(2148916233).contains("Xbox"), true);
+        assert!(xsts_error_message(2148916233).contains("Xbox"));
     }
 }

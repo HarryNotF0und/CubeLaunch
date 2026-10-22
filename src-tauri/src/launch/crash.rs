@@ -69,6 +69,7 @@ pub fn analyze(text: &str) -> Vec<Finding> {
             let mut title = rule.title.to_string();
             if rule.id == "class_version" {
                 static VER: OnceLock<Regex> = OnceLock::new();
+                #[allow(clippy::regex_creation_in_loops)] // compiled once via OnceLock
                 let ver =
                     VER.get_or_init(|| Regex::new(r"class file version (\d+)").expect("regex"));
                 if let Some(c) = ver

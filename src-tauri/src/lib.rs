@@ -21,6 +21,7 @@ pub mod net;
 pub mod optifine;
 pub mod paths;
 pub mod redact;
+pub mod rt;
 pub mod runners;
 pub mod secrets;
 pub mod settings;

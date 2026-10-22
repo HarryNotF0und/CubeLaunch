@@ -69,7 +69,7 @@ pub fn content_sources() -> SourceStatus {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_curseforge_key(key: Option<String>) -> AppResult<()> {
     content::curseforge::set_api_key(key.as_deref())
 }
@@ -201,7 +201,7 @@ pub struct ConfirmItem {
     pub client_side: Option<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn install_content(
     state: S,
     source: String,
@@ -260,7 +260,7 @@ pub async fn list_content(
         .await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_content_enabled(
     state: S,
     instance_id: String,
@@ -275,7 +275,7 @@ pub fn set_content_enabled(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_content(state: S, instance_id: String, ids: Vec<i64>) -> AppResult<()> {
     let inst = instance::get(&state.db, &instance_id)?;
     state.ensure_not_running(&inst.id)?;
@@ -393,7 +393,7 @@ pub async fn check_updates(state: S<'_>, instance_id: String) -> AppResult<Vec<U
     Ok(out)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn content_history(
     state: S,
     instance_id: String,
@@ -402,7 +402,7 @@ pub fn content_history(
     local::history(&state.db, &instance_id, &project_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn rollback_content(state: S, instance_id: String, history_id: i64) -> AppResult<()> {
     let inst = instance::get(&state.db, &instance_id)?;
     state.ensure_not_running(&inst.id)?;
@@ -662,7 +662,7 @@ pub async fn import_files(
 }
 
 /// Guess what a dropped file is: `mod` | `resourcepack` | `shader` | `modpack` | `instance`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn classify_file(path: String) -> AppResult<String> {
     let p = Path::new(&path);
     let lower = path.to_lowercase();
@@ -695,12 +695,12 @@ pub fn classify_file(path: String) -> AppResult<String> {
 
 // ------------------------------------------------------------------ modpacks / transfer
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn inspect_modpack(path: String) -> AppResult<modpack::PackSummary> {
     modpack::inspect(Path::new(&path))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn import_modpack(state: S, path: String, name: Option<String>) -> AppResult<Instance> {
     let st = state.inner().clone();
     let i = modpack::start_import(&st, Path::new(&path), name)?;
@@ -792,7 +792,7 @@ pub async fn import_launcher_instance(
 
 // ------------------------------------------------------------------ OptiFine
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn inspect_optifine(path: String) -> AppResult<crate::optifine::OptiFineInfo> {
     crate::optifine::inspect(Path::new(&path))
 }
@@ -842,7 +842,7 @@ pub async fn install_optifine(
     Ok(msg)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn uninstall_optifine(state: S, instance_id: String) -> AppResult<()> {
     let inst = instance::get(&state.db, &instance_id)?;
     crate::optifine::uninstall(&state, &inst)?;
