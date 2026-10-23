@@ -4,7 +4,7 @@ import * as RSlider from "@radix-ui/react-slider";
 import * as RTooltip from "@radix-ui/react-tooltip";
 import * as RMenu from "@radix-ui/react-dropdown-menu";
 import { AlertTriangle, Info, RefreshCw, XCircle, CheckCircle2, X, Search as SearchIcon } from "lucide-react";
-import { forwardRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { forwardRef, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { errorMessage, isAppError, type Instance } from "../lib/api";
 
@@ -257,10 +257,12 @@ export function Spinner({ label }: { label?: string }) {
 }
 
 export function SearchInput({ value, onChange, placeholder, autoFocus }: { value: string; onChange: (v: string) => void; placeholder?: string; autoFocus?: boolean }) {
+  const inputRef = useRef<HTMLInputElement>(null);
   return (
     <div className="search grow">
       <SearchIcon size={14} />
-      <input className="input" value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} autoFocus={autoFocus} spellCheck={false} />
+      <input ref={inputRef} type="search" aria-label={placeholder ?? "搜索"} onKeyDown={(e) => { if (e.key === "Escape" && value) { e.preventDefault(); e.stopPropagation(); onChange(""); } }} className="input" value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} autoFocus={autoFocus} spellCheck={false} />
+      {value && <button type="button" className="search-clear btn btn-ghost btn-icon btn-sm" aria-label="清空搜索" onClick={() => { onChange(""); inputRef.current?.focus(); }}><X size={14} /></button>}
     </div>
   );
 }

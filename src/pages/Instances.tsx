@@ -52,7 +52,7 @@ export function InstancesPage() {
         <Button onClick={() => setImporting(true)}><Upload size={15} /> 导入</Button>
         <Button variant="primary" onClick={() => setCreating(true)}><Plus size={15} /> 新建实例</Button>
       </div>
-      <div className="row section" style={{ marginBottom: 16 }}>
+      <div className="row row-wrap section" style={{ marginBottom: 16 }}>
         <SearchInput value={q} onChange={setQ} placeholder="搜索实例名称或版本" />
         <select className="select" value={loader} onChange={(e) => setLoader(e.target.value)} aria-label="按加载器筛选">
           <option value="all">全部加载器</option>
@@ -80,11 +80,11 @@ export function InstancesPage() {
           </Empty>
         </div>
       ) : list.length === 0 ? (
-        <div className="panel"><Empty title="没有匹配的实例">试试调整搜索词或筛选条件。</Empty></div>
+        <div className="panel"><Empty title="没有匹配的实例" action={<Button onClick={() => { setQ(""); setLoader("all"); setGroup("all"); }}>清除筛选</Button>}>试试调整搜索词或筛选条件。</Empty></div>
       ) : view === "grid" ? (
         <div className="inst-grid">
           {list.map((i) => (
-            <div key={i.id} className="inst-card" onClick={() => navigate({ page: "instance", instanceId: i.id })} onKeyDown={(e) => e.key === "Enter" && navigate({ page: "instance", instanceId: i.id })} tabIndex={0} role="button" aria-label={i.name}>
+            <div key={i.id} className="inst-card" onClick={() => navigate({ page: "instance", instanceId: i.id })} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); navigate({ page: "instance", instanceId: i.id }); } }} tabIndex={0} role="button" aria-label={i.name}>
               <div className="row">
                 <InstanceIcon inst={i} />
                 <div className="grow" style={{ minWidth: 0 }}>
@@ -107,7 +107,7 @@ export function InstancesPage() {
       ) : (
         <div className="list">
           {list.map((i) => (
-            <div key={i.id} className="list-row clickable" onClick={() => navigate({ page: "instance", instanceId: i.id })}>
+            <div key={i.id} className="list-row clickable instance-row" tabIndex={0} role="button" aria-label={i.name} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); navigate({ page: "instance", instanceId: i.id }); } }} onClick={() => navigate({ page: "instance", instanceId: i.id })}>
               <InstanceIcon inst={i} size="sm" />
               <div className="grow" style={{ minWidth: 0 }}>
                 <div className="row"><span className="ellipsis">{i.name}</span>{i.favorite && <Star size={13} className="fav" fill="currentColor" />}{i.group && <span className="badge">{i.group}</span>}</div>

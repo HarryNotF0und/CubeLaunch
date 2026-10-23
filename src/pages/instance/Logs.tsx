@@ -6,13 +6,17 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { FileDown, Stethoscope } from "lucide-react";
 import { api, type Finding, type Instance, type LogLine } from "../../lib/api";
 import { useAction, useDebounced } from "../../lib/hooks";
+import { appendLogs, filterLogs, parseLogFile } from "../../lib/logs";
 import { useApp } from "../../lib/store";
 import { formatBytes, relativeTime } from "../../lib/format";
-import { Button, Empty, Notice, SearchInput, Switch } from "../../components/ui";
+import { Button, Empty, ErrorState, Notice, SearchInput, Spinner, Switch } from "../../components/ui";
+
+const EMPTY_LINES: LogLine[] = [];
 
 export function LogsTab({ inst }: { inst: Instance }) {
   const [source, setSource] = useState<string>("live");
-  const [lines, setLines] = useState<LogLine[]>([]);
+  const [liveLines, setLines] = useState<LogLine[]>([]);
+  const [liveError, setLiveError] = useState<unknown>(null);
   const [search, setSearch] = useState("");
   const [onlyProblems, setOnlyProblems] = useState(false);
   const [follow, setFollow] = useState(true);
@@ -23,46 +27,38 @@ export function LogsTab({ inst }: { inst: Instance }) {
   const parent = useRef<HTMLDivElement>(null);
   const q = useDebounced(search, 200);
 
+  const file = useQuery({
+    queryKey: ["logfile", inst.id, source],
+    queryFn: async () => parseLogFile(await api.readLogFile(inst.id, source)),
+    enabled: source !== "live",
+    gcTime: 0, // Do not retain multiple large historical logs in the query cache.
+    retry: false,
+  });
+  const lines = source === "live" ? liveLines : file.data ?? EMPTY_LINES;
+
   // live buffer + streaming events
   useEffect(() => {
     if (source !== "live") return;
     let alive = true;
-    api.gameLogs(inst.id).then((l) => alive && setLines(l));
+    setLiveError(null);
+    api.gameLogs(inst.id).then((l) => { if (alive) setLines(l); }).catch((e) => { if (alive) setLiveError(e); });
     const un = listen<{ instanceId: string; lines: LogLine[] }>("game://log", (e) => {
-      if (e.payload.instanceId !== inst.id) return;
-      setLines((prev) => {
-        const next = prev.concat(e.payload.lines);
-        return next.length > 5000 ? next.slice(next.length - 5000) : next;
-      });
+      if (!alive || e.payload.instanceId !== inst.id) return;
+      setLines((prev) => appendLogs(prev, e.payload.lines));
     });
+    void un.catch((e) => { if (alive) setLiveError(e); });
     return () => {
       alive = false;
-      un.then((f) => f());
+      void un.then((f) => f()).catch(() => {});
     };
   }, [source, inst.id]);
 
-  // log files
-  useEffect(() => {
-    if (source === "live") return;
-    api.readLogFile(inst.id, source).then((t) =>
-      setLines(
-        t.split(/\r?\n/).map((text) => ({
-          level: /\/(ERROR|FATAL)\]|^\s+at |Exception/.test(text) ? "ERROR" : /\/WARN\]/.test(text) ? "WARN" : "INFO",
-          text,
-        })),
-      ),
-    ).catch((e) => setLines([{ level: "ERROR", text: String(e?.message ?? e) }]));
-  }, [source, inst.id]);
-
-  const filtered = useMemo(() => {
-    const s = q.trim().toLowerCase();
-    return lines.filter((l) => (!onlyProblems || l.level !== "INFO") && (!s || l.text.toLowerCase().includes(s)));
-  }, [lines, q, onlyProblems]);
+  const filtered = useMemo(() => filterLogs(lines, q, onlyProblems), [lines, q, onlyProblems]);
 
   const virt = useVirtualizer({ count: filtered.length, getScrollElement: () => parent.current, estimateSize: () => 19, overscan: 30 });
   useEffect(() => {
     if (follow && filtered.length) virt.scrollToIndex(filtered.length - 1, { align: "end" });
-  }, [filtered.length, follow, virt]);
+  }, [filtered, follow, virt]);
 
   async function analyze() {
     const f = await run(() => api.analyzeLog(lines.map((l) => l.text).join("\n")));
@@ -83,7 +79,7 @@ export function LogsTab({ inst }: { inst: Instance }) {
 
   return (
     <div>
-      <div className="row" style={{ marginBottom: 10 }}>
+      <div className="row log-toolbar" style={{ marginBottom: 10 }}>
         <select className="select" value={source} onChange={(e) => { setSource(e.target.value); setFindings(null); }} aria-label="日志来源" style={{ maxWidth: 300 }}>
           <option value="live">实时日志{running ? "（运行中）" : "（最近一次启动）"}</option>
           {(files.data ?? []).map((f) => (
@@ -95,7 +91,7 @@ export function LogsTab({ inst }: { inst: Instance }) {
         <SearchInput value={search} onChange={setSearch} placeholder="搜索日志" />
         <label className="check small"><Switch checked={onlyProblems} onChange={setOnlyProblems} label="只看警告和错误" /> 仅警告/错误</label>
         <label className="check small"><Switch checked={follow} onChange={setFollow} label="自动滚动" /> 跟随</label>
-        <Button busy={busy} onClick={analyze}><Stethoscope size={15} /> 分析</Button>
+        <Button busy={busy} disabled={!lines.length} onClick={analyze}><Stethoscope size={15} /> 分析</Button>
         <Button onClick={exportBundle}><FileDown size={15} /> 导出诊断包</Button>
       </div>
       {findings && (
@@ -108,10 +104,12 @@ export function LogsTab({ inst }: { inst: Instance }) {
           ))}
         </div>
       )}
-      {lines.length === 0 ? (
+      {source !== "live" && file.isPending ? <Spinner label="正在读取日志" /> : source !== "live" && file.error ? <ErrorState error={file.error} onRetry={() => file.refetch()} /> : source === "live" && liveError ? <ErrorState error={liveError} /> : lines.length === 0 ? (
         <div className="panel"><Empty title="暂无日志">{source === "live" ? "启动游戏后，日志会实时显示在这里。" : "该文件为空。"}</Empty></div>
+      ) : filtered.length === 0 ? (
+        <div className="panel"><Empty title="没有匹配的日志" action={<Button onClick={() => { setSearch(""); setOnlyProblems(false); }}>清除筛选</Button>}>试试其他关键词，或关闭“仅警告/错误”。</Empty></div>
       ) : (
-        <div ref={parent} className="log-view" style={{ height: "calc(100vh - 290px)", minHeight: 240 }} onWheel={() => setFollow(false)}>
+        <div ref={parent} className="log-view" tabIndex={0} aria-label="日志内容" onKeyDown={(e) => { if (["ArrowUp", "PageUp", "Home"].includes(e.key)) setFollow(false); }} style={{ height: "calc(100vh - 290px)", minHeight: 240 }} onWheel={() => setFollow(false)}>
           <div style={{ height: virt.getTotalSize(), position: "relative" }}>
             {virt.getVirtualItems().map((v) => {
               const l = filtered[v.index];

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Download, ExternalLink, Heart, Package } from "lucide-react";
 import { api, type ContentKind, type SearchHit } from "../lib/api";
@@ -27,7 +27,8 @@ export function DiscoverPage() {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState("relevance");
   const [category, setCategory] = useState("");
-  const [page, setPage] = useState(0);
+  const [pagination, setPagination] = useState({ key: "", page: 0 });
+  const resultsRef = useRef<HTMLDivElement>(null);
   const [matchInstance, setMatchInstance] = useState(true);
   const [selected, setSelected] = useState<SearchHit | null>(null);
   const dq = useDebounced(query, 350);
@@ -35,15 +36,17 @@ export function DiscoverPage() {
   const sources = useQuery({ queryKey: ["sources"], queryFn: api.contentSources });
   const categories = useQuery({ queryKey: ["categories"], queryFn: api.contentCategories, staleTime: 3600_000, enabled: source === "modrinth" });
 
-  useEffect(() => setPage(0), [dq, kind, sort, category, source, matchInstance, targetInstance]);
-  useEffect(() => setCategory(""), [kind]);
-
   const filterByInstance = matchInstance && inst && kind !== "modpack";
   const loaderFacet = filterByInstance && kind === "mod" && inst.loader !== "vanilla" ? (inst.loader === "neoforge" && inst.mcVersion === "1.20.1" ? "neoforge,forge" : inst.loader) : null;
+  // Derive the page before querying: an effect would issue a request for the old page first.
+  const searchKey = JSON.stringify([source, kind, dq, sort, category, filterByInstance ? inst!.mcVersion : "", loaderFacet]);
+  const page = pagination.key === searchKey ? pagination.page : 0;
+  if (pagination.key !== searchKey) setPagination({ key: searchKey, page: 0 });
+  const setPage = (next: number) => setPagination({ key: searchKey, page: next });
+  useEffect(() => { resultsRef.current?.scrollTo({ top: 0 }); }, [searchKey, page]);
   const search = useQuery({
     queryKey: ["search", source, kind, dq, sort, category, page, filterByInstance ? inst!.mcVersion : "", loaderFacet],
-    queryFn: ({ signal }) => {
-      void signal; // stale requests are dropped by react-query; the latest result wins
+    queryFn: () => {
       return api.contentSearch(source, {
         query: dq,
         kind,
@@ -56,6 +59,7 @@ export function DiscoverPage() {
       });
     },
     placeholderData: keepPreviousData,
+    staleTime: 30_000,
     enabled: source === "modrinth" || !!sources.data?.curseforge,
     retry: false,
   });
@@ -77,11 +81,11 @@ export function DiscoverPage() {
       <div className="row row-wrap" style={{ marginBottom: 12 }}>
         <div className="btn-group" role="tablist" aria-label="内容类型">
           {(["mod", "shader", "resourcepack", "modpack"] as ContentKind[]).map((k) => (
-            <button key={k} role="tab" aria-selected={kind === k} className={`btn ${kind === k ? "active" : ""}`} onClick={() => { setKind(k); setSelected(null); }}>{kindName[k]}</button>
+            <button key={k} role="tab" aria-selected={kind === k} className={`btn ${kind === k ? "active" : ""}`} onClick={() => { setKind(k); setCategory(""); setSelected(null); }}>{kindName[k]}</button>
           ))}
         </div>
         <SearchInput value={query} onChange={setQuery} placeholder={`搜索${kindName[kind]}`} />
-        <select className="select" value={source} onChange={(e) => { setSource(e.target.value as "modrinth"); setSelected(null); }} aria-label="来源">
+        <select className="select" value={source} onChange={(e) => { setSource(e.target.value as "modrinth" | "curseforge"); setCategory(""); setSelected(null); }} aria-label="来源">
           <option value="modrinth">Modrinth</option>
           <option value="curseforge">CurseForge{sources.data && !sources.data.curseforge ? "（未配置）" : ""}</option>
         </select>
@@ -103,12 +107,12 @@ export function DiscoverPage() {
       ) : (
         <div className={`discover grow ${selected ? "has-detail" : ""}`} style={{ minHeight: 0 }}>
           <div className="discover-results panel" style={{ overflow: "hidden" }}>
-            <div style={{ flex: 1, overflow: "auto" }}>
+            <div ref={resultsRef} aria-busy={search.isFetching} style={{ flex: 1, overflow: "auto", opacity: search.isPlaceholderData ? 0.55 : 1 }}>
               {search.isLoading ? <Spinner label="正在搜索" /> : search.error ? <ErrorState error={search.error} onRetry={() => search.refetch()} /> : search.data && search.data.hits.length === 0 ? (
                 <Empty title="没有找到结果">{filterByInstance ? "可以关闭“匹配实例”或换个关键词试试。" : "换个关键词试试。"}</Empty>
               ) : (
                 search.data?.hits.map((h) => (
-                  <div key={h.id} className={`result ${selected?.id === h.id ? "selected" : ""}`} onClick={() => setSelected(h)} onKeyDown={(e) => e.key === "Enter" && setSelected(h)} tabIndex={0} role="button">
+                  <div key={h.id} className={`result ${selected?.id === h.id ? "selected" : ""}`} onClick={() => setSelected(h)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelected(h); } }} tabIndex={0} role="button">
                     {h.iconUrl ? <img src={h.iconUrl} alt="" loading="lazy" /> : <div className="proj-icon" />}
                     <div className="grow" style={{ minWidth: 0 }}>
                       <div className="row"><strong className="ellipsis">{h.title}</strong><span className="small muted ellipsis">{h.author}</span></div>
@@ -126,14 +130,14 @@ export function DiscoverPage() {
             </div>
             {total > 0 && (
               <div className="row" style={{ padding: 8, borderTop: "1px solid var(--border)" }}>
-                <span className="small muted grow">{search.isFetching ? "加载中…" : `共 ${formatCount(total)} 个结果`}</span>
-                <Button size="sm" icon disabled={page === 0} onClick={() => setPage(page - 1)} aria-label="上一页"><ChevronLeft size={14} /></Button>
+                <span className="small muted grow" role="status">{search.isFetching ? "加载中…" : `共 ${formatCount(total)} 个结果`}</span>
+                <Button size="sm" icon disabled={page === 0 || search.isFetching} onClick={() => setPage(page - 1)} aria-label="上一页"><ChevronLeft size={14} /></Button>
                 <span className="small">{page + 1} / {pages}</span>
-                <Button size="sm" icon disabled={page + 1 >= pages} onClick={() => setPage(page + 1)} aria-label="下一页"><ChevronRight size={14} /></Button>
+                <Button size="sm" icon disabled={page + 1 >= pages || search.isFetching} onClick={() => setPage(page + 1)} aria-label="下一页"><ChevronRight size={14} /></Button>
               </div>
             )}
           </div>
-          <div className="detail-pane-wrap panel" style={{ overflow: "hidden", display: "flex", flexDirection: "column" }}>
+          <div className="detail-pane-wrap panel">
             {selected ? <ProjectDetail key={selected.source + selected.id} hit={selected} onBack={() => setSelected(null)} /> : <Empty icon={<Package size={36} />} title="选择一个项目查看详情">{inst ? `安装目标：${inst.name}` : "先在右上角选择安装目标实例"}</Empty>}
           </div>
         </div>

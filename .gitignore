@@ -26,3 +26,8 @@ dist-ssr
 # CubeLaunch dev data
 /.dev-data/
 src-tauri/gen/
+
+# Local handoff, agent configuration and development data
+/[Hh][Aa][Nn][Dd][Oo][Ff][Ff]*
+/.claude/
+/.devdata/
