@@ -1,14 +1,14 @@
 import { Play, Square, Wrench } from "lucide-react";
 import { api, isAppError, type Instance } from "../lib/api";
 import { useAccounts, useAction } from "../lib/hooks";
-import { isActiveJob, useApp } from "../lib/store";
+import { useApp } from "../lib/store";
 import { Button } from "./ui";
 
 /** Primary action for an instance: play / stop / install / repair, with the reason
  *  shown whenever the action is unavailable. */
 export function LaunchButton({ inst, size = "md" }: { inst: Instance; size?: "sm" | "md" | "lg" }) {
   const running = useApp((s) => s.running[inst.id]);
-  const jobTitle = useApp((s) => s.jobs.find((j) => j.instanceId === inst.id && isActiveJob(j.state))?.title ?? null);
+  const jobTitle = useApp((s) => s.activeByInstance.get(inst.id)?.title ?? null);
   const toast = useApp((s) => s.toast);
   const navigate = useApp((s) => s.navigate);
   const accounts = useAccounts();

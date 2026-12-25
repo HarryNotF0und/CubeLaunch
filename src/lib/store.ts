@@ -24,6 +24,8 @@ interface AppStore {
   toast: (t: Omit<Toast, "id">) => void;
   dismiss: (id: number) => void;
   jobs: Job[];
+  activeJobs: Job[];
+  activeByInstance: ReadonlyMap<string, Job>;
   setJobs: (j: Job[]) => void;
   running: Record<string, RunningGame>;
   setRunning: (r: RunningGame[]) => void;
@@ -50,7 +52,17 @@ export const useApp = create<AppStore>((set) => ({
   },
   dismiss: (id) => set((s) => ({ toasts: s.toasts.filter((x) => x.id !== id) })),
   jobs: [],
-  setJobs: (jobs) => set({ jobs }),
+  activeJobs: [],
+  activeByInstance: new Map(),
+  setJobs: (jobs) => {
+    const activeJobs = jobs.filter((job) => isActiveJob(job.state));
+    // Preserve queue order when multiple jobs target the same instance.
+    const activeByInstance = new Map<string, Job>();
+    for (const job of activeJobs) {
+      if (job.instanceId && !activeByInstance.has(job.instanceId)) activeByInstance.set(job.instanceId, job);
+    }
+    set({ jobs, activeJobs, activeByInstance });
+  },
   running: {},
   setRunning: (r) => set({ running: Object.fromEntries(r.map((g) => [g.instanceId, g])) }),
   lastExit: null,

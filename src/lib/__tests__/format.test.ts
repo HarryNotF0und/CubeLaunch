@@ -12,6 +12,7 @@ describe("format", () => {
   it("counts and play time", () => {
     expect(formatCount(12345)).toBe("1.2 万");
     expect(formatCount(320_000_000)).toBe("3.2 亿");
+    expect(formatPlayTime(0)).toBe("0 分钟");
     expect(formatPlayTime(30)).toBe("不到 1 分钟");
     expect(formatPlayTime(7200)).toBe("2.0 小时");
   });

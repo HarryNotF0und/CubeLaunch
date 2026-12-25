@@ -2,21 +2,19 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { Boxes, Compass, Download, Home as HomeIcon, Settings as SettingsIcon, UserRound, X, Gamepad2 } from "lucide-react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api, type Instance } from "./lib/api";
-import { isActiveJob, useApp, type Page } from "./lib/store";
+import { useApp, type Page } from "./lib/store";
 import { useShallow } from "zustand/react/shallow";
 import { useAccounts, useBackendEvents, useInstances, useTheme } from "./lib/hooks";
 import { setLanguage, t, useLanguage } from "./lib/i18n";
 import { Button, Dialog, Notice, Spinner } from "./components/ui";
 import { HomePage } from "./pages/Home";
-import { InstancesPage } from "./pages/Instances";
-// Home and the library load with the app; other pages are split out so the
-// startup bundle stays small (Discover pulls in the Markdown renderer, etc.).
+const InstancesPage = lazy(() => import("./pages/Instances").then((m) => ({ default: m.InstancesPage })));
 const InstanceDetail = lazy(() => import("./pages/InstanceDetail").then((m) => ({ default: m.InstanceDetail })));
 const DiscoverPage = lazy(() => import("./pages/Discover").then((m) => ({ default: m.DiscoverPage })));
 const DownloadsPage = lazy(() => import("./pages/Downloads").then((m) => ({ default: m.DownloadsPage })));
 const AccountsPage = lazy(() => import("./pages/Accounts").then((m) => ({ default: m.AccountsPage })));
 const SettingsPage = lazy(() => import("./pages/Settings").then((m) => ({ default: m.SettingsPage })));
-import { DropHandler } from "./dialogs/DropHandler";
+const DropHandler = lazy(() => import("./dialogs/DropHandler").then((m) => ({ default: m.DropHandler })));
 
 const nav: { page: Page; label: string; icon: typeof HomeIcon }[] = [
   { page: "home", label: "主页", icon: HomeIcon },
@@ -36,7 +34,7 @@ export default function App() {
   const navigate = useApp((s) => s.navigate);
   const settings = useApp((s) => s.settings);
   const setSettings = useApp((s) => s.setSettings);
-  const activeJobs = useApp((s) => s.jobs.filter((j) => isActiveJob(j.state)).length);
+  const activeJobs = useApp((s) => s.activeJobs.length);
   const runningCount = useApp((s) => Object.keys(s.running).length);
   useTheme(settings?.theme);
   const accounts = useAccounts();
@@ -105,11 +103,11 @@ export default function App() {
     <div className="app">
       <nav className="sidebar" aria-label="主导航">
         <div className="brand">
-          <img className="brand-mark" src="/logo.svg" alt="" />
+          <img className="brand-mark" src="./logo.svg" alt="" />
           <span>CubeLaunch</span>
         </div>
-        {nav.map((n) => (
-          <button key={n.page} className={`nav-item ${currentPage === n.page ? "active" : ""}`} onClick={() => navigate({ page: n.page })} aria-current={currentPage === n.page ? "page" : undefined} title={t(n.label)}>
+        {nav.filter((n) => n.page !== "accounts").map((n) => (
+          <button key={n.page} className={`nav-item ${currentPage === n.page ? "active" : ""}`} onClick={() => navigate({ page: n.page })} aria-current={currentPage === n.page ? "page" : undefined} aria-label={t(n.label)} title={t(n.label)}>
             <n.icon size={17} />
             <span className="label-text">{t(n.label)}</span>
             {n.page === "downloads" && activeJobs > 0 && <span className="count">{activeJobs}</span>}
@@ -122,9 +120,9 @@ export default function App() {
               <span className="label-text">{runningCount} 个游戏运行中</span>
             </div>
           )}
-          <button className="nav-item" onClick={() => navigate({ page: "accounts" })} title="当前账户">
-            <UserRound size={16} />
-            <span className="label-text ellipsis">{activeAccount ? activeAccount.username : "未登录"}</span>
+          <button className={`nav-item profile ${currentPage === "accounts" ? "active" : ""}`} aria-current={currentPage === "accounts" ? "page" : undefined} aria-label={t("账户")} onClick={() => navigate({ page: "accounts" })} title={t("账户")}>
+            <span className="profile-icon"><UserRound size={16} /></span>
+            <span className="label-text ellipsis">{activeAccount?.username ?? "添加账户"}<small>{activeAccount ? (activeAccount.kind === "msa" ? "Microsoft" : "离线账户") : "未登录"}</small></span>
           </button>
         </div>
       </nav>
@@ -134,7 +132,7 @@ export default function App() {
       <Toasts />
       <CrashDialog instances={instances.data ?? []} />
       {dragging && <div className="drop-overlay">松开以导入模组、资源包、光影包或整合包</div>}
-      {dropped && <DropHandler paths={dropped} onClose={() => setDropped(null)} />}
+      {dropped && <Suspense fallback={<Spinner />}><DropHandler paths={dropped} onClose={() => setDropped(null)} /></Suspense>}
     </div>
   );
 }

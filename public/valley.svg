@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 80" shape-rendering="crispEdges">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#326875"/><stop offset=".65" stop-color="#94ccab"/><stop offset="1" stop-color="#ffe693"/>
+    </linearGradient>
+    <path id="pine" d="M-1 0h2v4h2v4h2v3H3v3h3v4h2v4H2v6h-4v-6h-6v-4h2v-4h3v-3h-2V8h2V4h2Z"/>
+    <g id="grove">
+      <use href="#pine" transform="translate(0 9) scale(.7)"/>
+      <use href="#pine" x="9"/>
+      <use href="#pine" transform="translate(18 6) scale(.8)"/>
+    </g>
+  </defs>
+  <path fill="url(#sky)" d="M0 0H240V80H0Z"/>
+  <path fill="#fff3b8" d="M169 13h14v14h-14z"/>
+  <path fill="#e9ffed" opacity=".42" d="M112 19h8v-3h14v3h6v2h-28zm73 11h11v-3h13v3h9v2h-33zm-33-6h20v2h-20z"/>
+  <path fill="#477f79" d="M0 45h110v-8h14v-6h8v-6h8v6h6v4h6v6h8v6h19v-5h8v-5h8v-4h8v-7h12v-7h25v61H0Z"/>
+  <path fill="#75a795" d="M132 25h8v6h6v4h6v6h8v6h-11v-6h-7v-4h-5v-7h-5z"/>
+  <path fill="#356762" d="M0 54h126v-5h36v5h30v-6h12v-7h15v-9h21v48H0Z"/>
+  <g fill="#285755" transform="translate(113 41) scale(.6)">
+    <use href="#grove"/><use href="#grove" x="25" y="4"/><use href="#grove" x="52" y="9"/><use href="#grove" x="117" y="6"/>
+  </g>
+  <path fill="#72aca1" d="M95 57h107v23H95Z"/>
+  <path fill="#f9e797" d="M166 58h15v1h-15zm5 3h13v1h-13zm-8 4h15v1h-15zm8 3h10v1h-10z"/>
+  <path fill="#1a4341" d="M80 60h60v4h10v3h10v4h23v-4h10v-5h7v-5h40v23H80Z"/>
+  <path fill="#70ac68" d="M183 66h10v-5h7v-5h40v3h-37v5h-8v4h-12z"/>
+  <use href="#grove" fill="#19413e" x="211" y="30"/>
+  <use href="#grove" fill="#173c3b" x="112" y="35"/>
+  <path fill="#6b4735" d="M196 51h19v10h-19zM210 42h3v8h-3z"/>
+  <path fill="#a76a3e" d="M196 51h9v10h-9z"/>
+  <path fill="#213334" d="M194 52v-3h3v-3h3v-3h10v3h3v3h4v3zM206 55h3v6h-3z"/>
+  <path fill="#ffdb76" d="M198 54h4v4h-4zM211 54h2v3h-2z"/>
+  <g fill="#102e30">
+    <use href="#grove" transform="translate(219 14) scale(2.4)"/>
+    <use href="#grove" transform="translate(127 49) scale(1.2)"/>
+    <path d="M144 75h12v-2h12v4h27v-6h12v-4h33v13h-96z"/>
+  </g>
+</svg>

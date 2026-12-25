@@ -37,7 +37,7 @@ export function InstancesPage() {
   }, [instances.data, q, loader, group]);
 
   function setView(v: "grid" | "list") {
-    if (!settings) return;
+    if (!settings || v === view) return;
     const s = { ...settings, instanceView: v };
     setSettings(s);
     api.saveSettings(s).catch(() => {});
@@ -47,7 +47,7 @@ export function InstancesPage() {
     <div className="page">
       <div className="page-header">
         <h1>实例库</h1>
-        <span className="muted">{instances.data?.length ?? 0}</span>
+        <span className="badge">{list.length === instances.data?.length ? list.length : `${list.length} / ${instances.data?.length ?? 0}`}</span>
         <div className="spacer" />
         <Button onClick={() => setImporting(true)}><Upload size={15} /> 导入</Button>
         <Button variant="primary" onClick={() => setCreating(true)}><Plus size={15} /> 新建实例</Button>
@@ -123,8 +123,8 @@ export function InstancesPage() {
           ))}
         </div>
       )}
-      <CreateInstanceDialog open={creating} onOpenChange={setCreating} />
-      <ImportDialog open={importing} onOpenChange={setImporting} />
+      {creating && <CreateInstanceDialog open onOpenChange={setCreating} />}
+      {importing && <ImportDialog open onOpenChange={setImporting} />}
     </div>
   );
 }

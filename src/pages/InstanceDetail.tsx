@@ -4,7 +4,7 @@ import { ArrowLeft, FolderOpen, Star } from "lucide-react";
 import { openPath } from "@tauri-apps/plugin-opener";
 import { api } from "../lib/api";
 import { useAction, useInstances } from "../lib/hooks";
-import { isActiveJob, useApp } from "../lib/store";
+import { useApp } from "../lib/store";
 import { formatPlayTime, loaderName, relativeTime } from "../lib/format";
 import { Button, Empty, InstanceIcon, Progress, Spinner } from "../components/ui";
 import { LaunchButton } from "../components/LaunchButton";
@@ -31,7 +31,7 @@ export function InstanceDetail({ id, tab = "overview" }: { id: string; tab?: str
   const instances = useInstances();
   const navigate = useApp((s) => s.navigate);
   const isRunning = useApp((s) => !!s.running[id]);
-  const job = useApp((s) => s.jobs.find((j) => j.instanceId === id && isActiveJob(j.state)));
+  const job = useApp((s) => s.activeByInstance.get(id));
   const { run } = useAction();
   const inst = instances.data?.find((i) => i.id === id);
   const icon = useQuery({ queryKey: ["icon", id], queryFn: () => api.instanceIconData(id), enabled: inst?.icon === "custom" });

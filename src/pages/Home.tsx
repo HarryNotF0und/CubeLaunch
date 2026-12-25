@@ -1,15 +1,15 @@
-import { useEffect, useMemo } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Boxes, Clock, Download, Plus, UserRound } from "lucide-react";
+import { Boxes, Clock, Download, Plus } from "lucide-react";
 import { api } from "../lib/api";
 import { useAccounts, useInstances } from "../lib/hooks";
-import { isActiveJob, useApp } from "../lib/store";
+import { useApp } from "../lib/store";
 import { useShallow } from "zustand/react/shallow";
 import { formatBytes, formatPlayTime, loaderName, relativeTime } from "../lib/format";
-import { Button, Empty, ErrorState, InstanceIcon, Progress, Spinner } from "../components/ui";
+import { Button, ErrorState, InstanceIcon, Progress, Spinner } from "../components/ui";
 import { LaunchButton } from "../components/LaunchButton";
-import { CreateInstanceDialog } from "../dialogs/CreateInstance";
-import { useState } from "react";
+
+const CreateInstanceDialog = lazy(() => import("../dialogs/CreateInstance").then((m) => ({ default: m.CreateInstanceDialog })));
 
 export function HomePage() {
   const instances = useInstances();
@@ -17,16 +17,16 @@ export function HomePage() {
   const { navigate, settings, targetInstance, setTargetInstance } = useApp(
     useShallow((s) => ({ navigate: s.navigate, settings: s.settings, targetInstance: s.targetInstance, setTargetInstance: s.setTargetInstance })),
   );
-  const active = useApp(useShallow((s) => s.jobs.filter((j) => isActiveJob(j.state))));
   const [creating, setCreating] = useState(false);
 
   const list = useMemo(() => instances.data ?? [], [instances.data]);
   const current = useMemo(() => {
     const byId = list.find((i) => i.id === (targetInstance ?? settings?.selectedInstance));
     if (byId) return byId;
-    return [...list].sort((a, b) => (b.lastPlayed ?? b.createdAt) - (a.lastPlayed ?? a.createdAt))[0];
+    return list.reduce<typeof list[number] | undefined>((latest, item) =>
+      !latest || (item.lastPlayed ?? item.createdAt) > (latest.lastPlayed ?? latest.createdAt) ? item : latest, undefined);
   }, [list, targetInstance, settings?.selectedInstance]);
-  const recent = useMemo(() => [...list].filter((i) => i.lastPlayed).sort((a, b) => (b.lastPlayed ?? 0) - (a.lastPlayed ?? 0)).slice(0, 5), [list]);
+  const recent = useMemo(() => list.filter((i) => i.lastPlayed).sort((a, b) => (b.lastPlayed ?? 0) - (a.lastPlayed ?? 0)).slice(0, 5), [list]);
   const icon = useQuery({ queryKey: ["icon", current?.id], queryFn: () => api.instanceIconData(current!.id), enabled: current?.icon === "custom" });
   const account = accounts.data?.find((a) => a.active);
 
@@ -41,100 +41,100 @@ export function HomePage() {
     <div className="page">
       <div className="page-header">
         <h1>主页</h1>
+        <div className="spacer" />
+        {current && <Button onClick={() => setCreating(true)}><Plus size={15} /> 新建实例</Button>}
       </div>
-      {!current ? (
-        <div className="panel" style={{ marginBottom: "var(--sp5)" }}>
-          <Empty icon={<Boxes size={40} />} title="还没有游戏实例" action={<Button variant="primary" onClick={() => setCreating(true)}><Plus size={15} /> 新建实例</Button>}>
-            实例是一个独立的游戏目录，拥有自己的模组、配置和存档。同一个 Minecraft 版本可以创建多个实例。
-          </Empty>
-        </div>
-      ) : (
-        <div className="hero">
-          <InstanceIcon inst={current} size="lg" data={icon.data} />
-          <div className="grow" style={{ minWidth: 0 }}>
-            <div className="title ellipsis">{current.name}</div>
-            <div className="row subtle row-wrap" style={{ marginTop: 4 }}>
-              <span>Minecraft {current.mcVersion}</span>
-              <span>·</span>
-              <span>{loaderName[current.loader]}{current.loaderVersion ? ` ${current.loaderVersion}` : ""}</span>
-              {current.optifine && <span className="badge">OptiFine</span>}
-              <span>·</span>
-              <span>{current.lastPlayed ? `上次游玩 ${relativeTime(current.lastPlayed)}` : "从未游玩"}</span>
+      <section className="hero">
+        {current ? (
+          <>
+            <div className="row hero-info">
+              <InstanceIcon inst={current} size="lg" data={icon.data} />
+              <div className="grow">
+                <h2 className="ellipsis" title={current.name}>{current.name}</h2>
+                <div className="hero-meta">Minecraft {current.mcVersion} · {loaderName[current.loader]} {current.loaderVersion} {current.optifine && "· OptiFine"}</div>
+              </div>
             </div>
-            <div className="row" style={{ marginTop: 14 }}>
+            <div className="row row-wrap hero-actions">
               <LaunchButton inst={current} size="lg" />
               <Button onClick={() => navigate({ page: "instance", instanceId: current.id })}>管理实例</Button>
               {list.length > 1 && (
-                <select className="select" value={current.id} onChange={(e) => setTargetInstance(e.target.value)} aria-label="切换实例" style={{ maxWidth: 220 }}>
-                  {list.map((i) => (
-                    <option key={i.id} value={i.id}>{i.name}</option>
-                  ))}
+                <select className="select" value={current.id} onChange={(e) => setTargetInstance(e.target.value)} aria-label="切换实例">
+                  {list.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
                 </select>
               )}
             </div>
-          </div>
+          </>
+        ) : (
+          <>
+            <div>
+              <h2>创建第一个游戏实例</h2>
+              <p className="hero-meta">每个实例都有独立的模组、配置和存档。</p>
+            </div>
+            <div className="row hero-actions">
+              <Button size="lg" variant="primary" onClick={() => setCreating(true)}><Plus size={16} /> 新建实例</Button>
+              <Button onClick={() => navigate({ page: "instances" })}>前往实例库</Button>
+            </div>
+          </>
+        )}
+      </section>
+      {!account && accounts.isSuccess && (
+        <div className="row panel panel-pad section">
+          <span className="grow">启动游戏前，请先添加 Microsoft 或离线账户。</span>
+          <Button onClick={() => navigate({ page: "accounts" })}>添加账户</Button>
         </div>
       )}
-
       <div className="stat-row section">
-        <div className="panel panel-pad">
-          <div className="row subtle small"><UserRound size={14} /> 账户</div>
-          {account ? (
-            <div style={{ marginTop: 6 }}>
-              <strong>{account.username}</strong>
-              <div className="small muted">{account.kind === "msa" ? "Microsoft 正版" : "离线账户"}</div>
-            </div>
-          ) : (
-            <div style={{ marginTop: 6 }}>
-              <div className="small subtle">未添加账户</div>
-              <Button size="sm" style={{ marginTop: 6 }} onClick={() => navigate({ page: "accounts" })}>添加账户</Button>
-            </div>
-          )}
+        <button className="stat panel" onClick={() => navigate({ page: "instances" })}>
+          <Boxes size={18} /><span>游戏实例<strong>{list.length} 个</strong></span>
+        </button>
+        <div className="stat panel">
+          <Clock size={18} /><span>总游玩时间<strong>{formatPlayTime(list.reduce((sum, i) => sum + i.playTimeSecs, 0))}</strong></span>
         </div>
-        <div className="panel panel-pad">
-          <div className="row subtle small"><Download size={14} /> 任务</div>
-          {active.length === 0 ? (
-            <div className="small muted" style={{ marginTop: 6 }}>没有进行中的任务</div>
-          ) : (
-            <div className="col" style={{ marginTop: 6, gap: 6 }}>
-              {active.slice(0, 2).map((j) => (
-                <div key={j.id}>
-                  <div className="row small"><span className="grow ellipsis">{j.title}</span><span className="muted">{j.totalBytes ? formatBytes(j.doneBytes) : ""}</span></div>
-                  <Progress value={j.totalBytes ? j.doneBytes / j.totalBytes : 0} indeterminate={j.state === "installing" || !j.totalBytes} />
-                </div>
-              ))}
-              <Button size="sm" variant="ghost" onClick={() => navigate({ page: "downloads" })}>查看全部</Button>
-            </div>
-          )}
-        </div>
-        <div className="panel panel-pad">
-          <div className="row subtle small"><Clock size={14} /> 总游玩时间</div>
-          <strong style={{ display: "block", marginTop: 6 }}>{formatPlayTime(list.reduce((s, i) => s + i.playTimeSecs, 0))}</strong>
-          <div className="small muted">{list.length} 个实例</div>
-        </div>
+        <TaskSummary />
       </div>
-
-      <div className="section">
-        <div className="section-title">最近游玩</div>
-        {recent.length === 0 ? (
-          <div className="panel"><Empty title="还没有游玩记录">启动一次游戏后会显示在这里。</Empty></div>
-        ) : (
+      {recent.length > 0 && (
+        <section>
+          <div className="row recent-heading">
+            <h2 className="grow">最近游玩</h2>
+            <Button variant="ghost" size="sm" onClick={() => navigate({ page: "instances" })}>全部实例 →</Button>
+          </div>
           <div className="list">
             {recent.map((i) => (
-              <div key={i.id} className="list-row clickable" onClick={() => navigate({ page: "instance", instanceId: i.id })}>
-                <InstanceIcon inst={i} size="sm" />
-                <div className="grow">
-                  <div className="ellipsis">{i.name}</div>
-                  <div className="small muted">{i.mcVersion} · {loaderName[i.loader]} · {formatPlayTime(i.playTimeSecs)}</div>
-                </div>
-                <span className="small muted">{relativeTime(i.lastPlayed)}</span>
-                <div onClick={(e) => e.stopPropagation()}><LaunchButton inst={i} size="sm" /></div>
+              <div key={i.id} className="list-row recent-row">
+                <button className="row grow recent-link" onClick={() => navigate({ page: "instance", instanceId: i.id })}>
+                  <InstanceIcon inst={i} size="sm" data={current?.id === i.id ? icon.data : undefined} />
+                  <span className="grow ellipsis">
+                    <strong>{i.name}</strong>
+                    <span className="small muted">{i.mcVersion} · {loaderName[i.loader]} · {formatPlayTime(i.playTimeSecs)}</span>
+                  </span>
+                  <span className="small muted">{relativeTime(i.lastPlayed)}</span>
+                </button>
+                <LaunchButton inst={i} size="sm" />
               </div>
             ))}
           </div>
-        )}
-      </div>
-      <CreateInstanceDialog open={creating} onOpenChange={setCreating} />
+        </section>
+      )}
+      {creating && <Suspense fallback={<Spinner />}><CreateInstanceDialog open onOpenChange={setCreating} /></Suspense>}
     </div>
+  );
+}
+
+function TaskSummary() {
+  const active = useApp((s) => s.activeJobs);
+  const navigate = useApp((s) => s.navigate);
+  const job = active.find((j) => j.state === "downloading" || j.state === "installing") ?? active[0];
+  return (
+    <button className="stat panel" onClick={() => navigate({ page: "downloads" })}>
+      <Download size={18} />
+      <span className="grow">
+        下载任务 {active.length > 0 && `· ${active.length}`}
+        <strong className="ellipsis" title={job?.title}>
+          {!job ? "暂无任务" : job.state === "paused" ? "已暂停" : job.state === "queued" ? "排队中" :
+            job.state === "installing" ? "安装中" : job.totalBytes ? `${formatBytes(job.doneBytes)} / ${formatBytes(job.totalBytes)}` : job.title}
+        </strong>
+        {job && job.state === "downloading" && <Progress value={job.totalBytes ? job.doneBytes / job.totalBytes : 0} indeterminate={!job.totalBytes} />}
+      </span>
+    </button>
   );
 }

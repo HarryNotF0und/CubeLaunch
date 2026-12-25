@@ -24,6 +24,7 @@ export function formatDuration(secs: number | null | undefined): string {
 }
 
 export function formatPlayTime(secs: number): string {
+  if (secs === 0) return "0 分钟";
   if (secs < 60) return "不到 1 分钟";
   if (secs < 3600) return `${Math.floor(secs / 60)} 分钟`;
   return `${(secs / 3600).toFixed(secs < 36000 ? 1 : 0)} 小时`;
